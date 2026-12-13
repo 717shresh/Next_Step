@@ -1,0 +1,12 @@
+{
+  "name": "Next Step",
+  "short_name": "Next Step",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#F7F7F5",
+  "theme_color": "#111111",
+  "icons": [
+    { "src": "/next-step-logo.webp", "sizes": "any", "type": "image/webp", "purpose": "any maskable" }
+  ]
+}
