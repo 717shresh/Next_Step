@@ -8,6 +8,7 @@ Requirements: Node.js 18+ and npm.
 
 ```bash
 npm install
+cd prototype
 npm run dev
 ```
 
