@@ -95,6 +95,7 @@ type State = {
 };
 const DAY = 86400000, STORE = 'next-step-complete-v2';
 const logoUrl = `${import.meta.env.BASE_URL}next-step-logo.webp`;
+const headerLogoUrl = `${import.meta.env.BASE_URL}next-step-logo-header.webp`;
 const labels = ['Tiny', 'Small', 'Medium', 'Large'];
 const mins = [2, 10, 25, 45] as const;
 const barriers = ['Don’t know where to start', 'It’s too big', 'Missing information', 'Low energy', 'Distracted', 'Something more urgent came up'];
@@ -765,7 +766,7 @@ export default function App() {
         else
             notify('On iPhone: Share, then Add to Home Screen. On Android: use the browser menu and choose Install app.');
     };
-    const topBar = <header className="topbar"><button className="brand" onPointerDown={holdStart} onPointerUp={holdEnd} onPointerLeave={holdEnd} aria-label="Next Step logo"><img src={logoUrl} alt="Next Step"/></button>{!firstRun && <div className="top-actions"><button className="icon-btn" onClick={() => { setEditTaskId(''); setNewTask({ title: '', project: '', why: '', dueDate: '', barrier: '', resourceLabel: '', resourceValue: '', resourceType: 'note' }); setLadderTouched(false); setShowAdd(true); setLadderDraft(defaultLadder('your task', '')); }} aria-label="Add task"><Plus /></button><button className="icon-btn" onClick={() => setState(s => ({ ...s, tab: 'Settings' }))} aria-label="Settings"><Settings /></button></div>}</header>;
+    const topBar = <header className="topbar"><button className="brand" onPointerDown={holdStart} onPointerUp={holdEnd} onPointerLeave={holdEnd} aria-label="Next Step logo"><img src={headerLogoUrl} alt="Next Step"/></button>{!firstRun && <div className="top-actions"><button className="icon-btn" onClick={() => { setEditTaskId(''); setNewTask({ title: '', project: '', why: '', dueDate: '', barrier: '', resourceLabel: '', resourceValue: '', resourceType: 'note' }); setLadderTouched(false); setShowAdd(true); setLadderDraft(defaultLadder('your task', '')); }} aria-label="Add task"><Plus /></button><button className="icon-btn" onClick={() => setState(s => ({ ...s, tab: 'Settings' }))} aria-label="Settings"><Settings /></button></div>}</header>;
     const modal = (title: string, body: any, close: () => void, cls = '') => <div className="overlay" onMouseDown={e => {
             if (e.target === e.currentTarget)
                 close();
