@@ -1,0 +1,164 @@
+# Next Step
+
+A mobile-first prototype that helps people start, pause, and resume important tasks. It is intentionally not a full planner or task manager.
+
+**Tagline:** Turn big tasks into one small next step, and pick up right where you left off.
+
+## Stack
+
+- React 18 + TypeScript + Vite
+- Tailwind CSS + custom responsive styles
+- Browser `localStorage` for tasks, settings, and research events
+- Optional Vercel Node serverless function at `api/next-step-ai.ts`
+- Optional OpenAI API integration (key stays server-side)
+- PWA manifest + service worker
+
+There is no login, database, third-party account system, or multi-user sync. Each browser/device has its own local data. Buddy sharing and nudges are prototype-only; no messages are sent to another person.
+
+## Run locally
+
+Requirements: Node.js 20+ and npm.
+
+```bash
+npm install
+npm run dev
+```
+
+Open the local URL printed by Vite (usually `http://localhost:5173`). The frontend and all rule-based flows work without an API key. When running Vite directly, AI requests fall back because Vite does not serve the Vercel `/api` function.
+
+### Run the Vercel function locally (optional)
+
+Install the Vercel CLI and use its local runtime:
+
+```bash
+npm install
+npx vercel dev
+```
+
+Create a local `.env.local` file (do not commit it) with:
+
+```env
+OPENAI_API_KEY=your_key_here
+OPENAI_MODEL=gpt-4o-mini
+```
+
+The serverless function uses `OPENAI_API_KEY` only on the server. Never add the key to a `VITE_` variable or commit it to GitHub.
+
+## Build locally
+
+```bash
+npm run typecheck
+npm run build
+npm run preview
+```
+
+The static production bundle is written to `dist/`. The Vercel function is deployed separately from `api/` by Vercel.
+
+## Deploy to Vercel
+
+1. Push the contents of this folder to the root of a GitHub repository.
+2. Sign in at [Vercel](https://vercel.com/) with GitHub and choose **Add New → Project**.
+3. Import the repository. Use these settings:
+   - Framework preset: **Vite**
+   - Root directory: `./`
+   - Install command: `npm install`
+   - Build command: `npm run build`
+   - Output directory: `dist`
+4. (Optional, for AI mode) In **Project → Settings → Environment Variables**, add:
+   - `OPENAI_API_KEY` — your private API key
+   - `OPENAI_MODEL` — optional; defaults to `gpt-4o-mini`
+5. Deploy.
+
+No database, storage bucket, or other infrastructure is needed. Vercel automatically deploys later commits pushed to the connected production branch. The PWA service worker registers only on a top-level Vercel **production** deployment, not in local preview, Vercel preview deployments, or an iframe.
+
+## Included functionality
+
+### Core loop
+
+- Today greeting, Yesterday's Note, energy and available-time selectors.
+- One suggested task at a time; other tasks are behind **All tasks**.
+- Time/energy sizing, **Too big**, **Too small**, **Decide for me**, and **Pick another task**.
+- Three-part session: 2-minute starter, selected focus step, and 2-minute wrap-up.
+- Quiet countdown timer with pause/done controls.
+- Step resources with Open/Resume, preview, and **Use as first step**.
+- Park it sheet with note, reason, reminder preference, and reopen location.
+- One-time ease feedback and optional learning note per task.
+- Welcome back after two or more virtual days, with a shorter return step.
+
+### Tasks and support
+
+- Add/edit task, project, why, due date, barrier, four editable step sizes, and resources.
+- Six sample tasks and an option to start empty.
+- Study buddy name and next-step-only preview, nudge preferences, and shared reading-list checkboxes (mock only).
+- In-app idle, deadline-progress, and saved-resource nudges. Nothing interrupts the Step view. Repeatedly snoozed idle nudges change to a barrier check-in.
+- Weekly review, completed steps, stuck tasks, saved-versus-used resources, patterns card, and a one-task light-week plan.
+
+### Optional AI layer
+
+- AI-assisted and Rule-based modes; AI-assisted is the default.
+- Task decomposition, resizing, Decide for me, smart Park it summary, context-aware Welcome back, resource-grounded steps, and aggregate behavioural insight wording.
+- Zod validation on client responses and server-side validation before returning results.
+- 8-second client timeout, one retry, 10-call/minute client limit, and identical-request cache.
+- Deterministic fallback when the key is absent, the browser is offline, the request times out, or validation fails.
+- Resource links are fetched server-side with redirect checks, public-address checks, content-type restrictions, and response-size limits. Uploaded `.txt`, `.md`, and text-based PDF files are extracted in the browser; scanned PDFs may not yield text.
+- AI receives only the information required for the selected action. Task text is sent to the AI provider only in AI-assisted mode. Avoid entering sensitive information.
+
+### Research Test Panel
+
+Long-press the logo for one second to open the hidden panel.
+
+- Virtual clock: +1, +3, +7 days, and reset.
+- Load sample tasks or clear local data.
+- Participant code, session ID, and AI-assisted/Rule-based mode.
+- Event log with virtual and real timestamps, mode, latency, fallback and validation fields.
+- Copy CSV and download CSV.
+- Derived measures by mode and an idea map.
+
+### PWA
+
+- Web manifest, 192/512 icons, maskable icon, favicon, and Apple touch icon.
+- Service worker caches the app shell and same-origin assets after a published production visit.
+- Tasks and research history remain available offline through localStorage. AI actions fall back to rule-based behaviour offline.
+- Install action in Settings. On iPhone, use **Share → Add to Home Screen**.
+
+## Data and privacy notes
+
+- All tasks, settings, and event logs are stored in the current browser's `localStorage` under `next-step-complete-v2`.
+- Clearing browser site data removes this prototype's local data.
+- Buddy is a visual prototype only. There is no real sharing, messaging, push notification, login, or cross-device sync.
+- In AI-assisted mode, the selected task context or readable resource text may be sent to the configured OpenAI API through the Vercel function. The API key is never sent to the browser.
+- The resource reader does not bypass logins or access scanned-image text. If content cannot be read, the UI should use a clearly labelled title-only fallback rather than invent source details.
+
+## Project structure
+
+```text
+next-step/
+├── api/
+│   └── next-step-ai.ts       # Secure optional Vercel serverless AI endpoint
+├── public/
+│   ├── apple-touch-icon.png
+│   ├── favicon.png
+│   ├── icon-192.png
+│   ├── icon-512.png
+│   ├── icon-maskable.png
+│   ├── manifest.webmanifest
+│   ├── next-step-logo.webp
+│   └── sw.js
+├── src/
+│   ├── App.tsx               # Typed application state and screens
+│   ├── main.tsx              # React entry + production PWA registration
+│   └── styles.css            # Responsive design system
+├── .env.example
+├── .gitignore
+├── index.html
+├── package.json
+├── postcss.config.js
+├── tailwind.config.js
+├── tsconfig*.json
+├── vercel.json
+└── vite.config.ts
+```
+
+## Prototype boundaries
+
+This is a research prototype, not a production task-management service. No multi-user sync, real buddy messaging, calendar integration, push notifications, payments, or account system are included. Review the AI mode's privacy note and obtain participant consent before a research session that sends task text to an AI provider.
