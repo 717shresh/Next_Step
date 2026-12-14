@@ -8,7 +8,7 @@ export default defineConfig({
   // GitHub Pages uses a repository subpath.
   // Local development and Vercel use the root path.
   base: process.env.GITHUB_PAGES === 'true'
-    ? '/next-step/'
+    ? '/Next_Step/'
     : '/',
 
   define: {
