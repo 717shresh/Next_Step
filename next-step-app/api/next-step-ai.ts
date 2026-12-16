@@ -2,7 +2,7 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { z } from 'zod';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
-const Input = z.object({ action: z.enum(['decompose', 'resize', 'decide', 'park_summary', 'welcome_back', 'resource_steps', 'insights_text']), payload: z.record(z.any()) });
+const Input = z.object({ action: z.enum(['decompose', 'resize', 'decide', 'park_summary', 'welcome_back', 'resource_steps', 'insights_text', 'chunks']), payload: z.record(z.any()) });
 const sizes = [2, 10, 25, 45];
 const ipPrivate = (ip: string) => {
     if (ip.includes(':'))
@@ -87,6 +87,7 @@ function promptFor(action: string, p: any) {
         case 'park_summary': return `Organize this stopping note without adding facts. Task: ${p.title}. Note: ${p.note}. Reason: ${p.reason}. Available resources: ${JSON.stringify(p.resources)}. Return {"doneSoFar":"...","stoppedAt":"...","blockers":"...","resources":[],"nextAction":"..."}. Select only resources that clearly relate to the note, and include only exact labels from the available resources list.`;
         case 'welcome_back': return `Suggest one gentle restart step based only on this context. Task ${p.title}; saved note ${p.note}; days away ${p.days}; use exactly ${p.maxMinutes} minutes; energy ${p.energy}; barrier ${p.barrier}. Return {"step":"imperative action","minutes":${p.maxMinutes}}.`;
         case 'resource_steps': return `Use ONLY the supplied source text. Generate up to four concrete steps. Every step must include a short exact evidence phrase copied verbatim from the source. If there is no readable source text, return {"steps":[]}. Source label: ${p.resourceLabel}. Task: ${p.title}. Source text: ${p.sourceText}. Return {"steps":[{"text":"...","evidence":"exact phrase"}]}.`;
+        case 'chunks': return `Write exactly ${p.chunks.length} short, concrete, imperative actions, one for each chunk below, in order. Each is 5–16 words and can be done within that chunk's minutes. The first is a tiny warm-up that gets the person started. The last is a wrap-up that records where to start next time. The ones in between are focus work that build on each other. Task: ${p.title}. Project: ${p.project || ''}. Why: ${p.why || ''}. Barrier: ${p.barrier || ''}. Energy: ${p.energy}. Chunks (name, minutes): ${JSON.stringify(p.chunks)}. Return {"chunks":[{"text":"..."}]}.`;
         case 'insights_text': return `Phrase these aggregate counts in one or two neutral sentences. Do not infer personality or mental health. Counts: ${JSON.stringify(p)}. Each sentence must say Based on ${p.sessions} sessions. Return {"text":"..."}.`;
         default: return '';
     }
@@ -100,6 +101,12 @@ function schemaForAction(action: string, p: any) {
         case 'park_summary': return { type: 'object', additionalProperties: false, properties: { doneSoFar: { type: 'string', maxLength: 300 }, stoppedAt: { type: 'string', maxLength: 300 }, blockers: { type: 'string', maxLength: 200 }, resources: { type: 'array', maxItems: p.resources.length, items: p.resources.length ? { type: 'string', enum: p.resources } : { type: 'string' }, }, nextAction: { type: 'string', minLength: 5, maxLength: 180 } }, required: ['doneSoFar', 'stoppedAt', 'blockers', 'resources', 'nextAction'] };
         case 'welcome_back': return { type: 'object', additionalProperties: false, properties: { step: text, minutes: { type: 'integer', const: p.maxMinutes } }, required: ['step', 'minutes'] };
         case 'resource_steps': return { type: 'object', additionalProperties: false, properties: { steps: { type: 'array', maxItems: 4, items: { type: 'object', additionalProperties: false, properties: { text, evidence: { type: 'string', minLength: 3, maxLength: 100 } }, required: ['text', 'evidence'] } } }, required: ['steps'] };
+        case 'chunks': {
+            const n = Array.isArray(p.chunks) ? p.chunks.length : 0;
+            if (n < 3 || n > 9)
+                throw new Error('Invalid chunk request.');
+            return { type: 'object', additionalProperties: false, properties: { chunks: { type: 'array', minItems: n, maxItems: n, items: { type: 'object', additionalProperties: false, properties: { text }, required: ['text'] } } }, required: ['chunks'] };
+        }
         case 'insights_text': return { type: 'object', additionalProperties: false, properties: { text: { type: 'string', minLength: 5, maxLength: 500 } }, required: ['text'] };
         default: throw new Error('Unsupported AI action.');
     }
@@ -111,7 +118,8 @@ const OutputSchemas: Record<string, any> = {
     park_summary: z.object({ doneSoFar: z.string().max(300), stoppedAt: z.string().max(300), blockers: z.string().max(200), resources: z.array(z.string()), nextAction: z.string().min(5).max(180) }),
     welcome_back: z.object({ step: z.string().min(5).max(150), minutes: z.number().int().positive() }),
     resource_steps: z.object({ steps: z.array(z.object({ text: z.string().min(5).max(150), evidence: z.string().min(3).max(100) })).max(4) }),
-    insights_text: z.object({ text: z.string().min(5).max(500) })
+    insights_text: z.object({ text: z.string().min(5).max(500) }),
+    chunks: z.object({ chunks: z.array(z.object({ text: z.string().min(5).max(150) })).min(3).max(9) })
 };
 export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (req.method !== 'POST') {
