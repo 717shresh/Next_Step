@@ -98,12 +98,18 @@ const logoUrl = `${import.meta.env.BASE_URL}next-step-logo.webp`;
 const headerLogoUrl = `${import.meta.env.BASE_URL}next-step-logo-header.webp`;
 const labels = ['Tiny', 'Small', 'Medium', 'Large'];
 const mins = [2, 10, 25, 45] as const;
+type Chunk = {
+    name: string;
+    minutes: number;
+    text: string;
+    ai?: boolean;
+};
 const barriers = ['Don’t know where to start', 'It’s too big', 'Missing information', 'Low energy', 'Distracted', 'Something more urgent came up'];
 const defaultLadder = (title: string, barrier: string): LadderItem[] => [
     { text: barrier === 'Low energy' ? 'Open what you need and look at it for 2 minutes. A light day is fine.' : barrier === 'Distracted' ? 'Close one thing, open only what you need, and look at it for 2 minutes.' : barrier === 'Something more urgent came up' ? 'Write a one-line note on where you would begin, then park it.' : `Open what you need for “${title}” and write one line.`, minutes: 2 },
     { text: barrier === 'Don’t know where to start' ? 'Write one line describing what the first small piece looks like when done.' : barrier === 'Missing information' ? 'Write down what you are missing and who could tell you.' : `Write down the first three things you would do for “${title}”.`, minutes: 10 },
-    { text: `Work on one clearly defined part of “${title}” for 25 minutes.`, minutes: 25 },
-    { text: `Complete the main part of “${title}” in a focused 45-minute session.`, minutes: 45 }
+    { text: `Work on one clearly defined part of “${title}”.`, minutes: 25 },
+    { text: `Keep going on the main part of “${title}”.`, minutes: 45 }
 ];
 const makeTask = (id: string, title: string, ladder: LadderItem[], created: number, opts: Partial<Task> = {}): Task => ({ id, title, project: '', why: '', dueDate: '', barrier: '', ladder, currentSize: 1, status: 'not started', resources: [], parked: null, createdAt: created, lastActiveAt: created, history: [], learnings: [], completed: [], ignoredNudges: 0, saved: false, sessionStep: 0, ...opts });
 const seedTasks = (): Task[] => {
@@ -147,6 +153,20 @@ const activeStepFor = (t: Task, size: Size) => {
     return Math.max(0, t.ladder.findIndex(x => !t.completed.includes(x.text)));
 };
 const csv = (rows: EventRow[]) => { const cols = ['participant_code', 'session_id', 'mode', 'event_type', 'task_id', 'time_virtual', 'time_real', 'latency_ms', 'fallback_used', 'validation_failures', 'details']; return [cols, ...rows.map(r => cols.map(c => (r as any)[c] ?? ''))].map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n'); };
+const buildChunks = (task: Task, total: number, energy: State['energy'], note = '', where = ''): Chunk[] => {
+    const warm = 2, wrap = total <= 10 ? 2 : 3;
+    const rest = Math.max(1, total - warm - wrap);
+    const maxLen = energy === 'Low' ? 8 : energy === 'High' ? 15 : 12;
+    const n = Math.max(1, Math.ceil(rest / maxLen));
+    const base = Math.floor(rest / n), extra = rest - base * n;
+    const focusTexts = [task.ladder[1]?.text, task.ladder[2]?.text, task.ladder[3]?.text];
+    const warmText = note ? `Open ${where || 'your work'} and read your note: “${note}”` : task.ladder[0]?.text || `Open what you need for “${task.title}” and write one line.`;
+    const out: Chunk[] = [{ name: 'Warm-up', minutes: warm, text: warmText }];
+    for (let i = 0; i < n; i++)
+        out.push({ name: n === 1 ? 'Focus' : `Focus ${i + 1}`, minutes: base + (i < extra ? 1 : 0), text: focusTexts[i] || `Keep going on “${task.title}”. Pick up where the last chunk ended.` });
+    out.push({ name: 'Wrap-up', minutes: wrap, text: 'Write one line on where you will start next time.' });
+    return out;
+};
 const safeId = () => Math.random().toString(36).slice(2, 10);
 const isSafeHttpUrl = (value: string) => {
     try {
@@ -164,6 +184,7 @@ const parkResponse = z.object({ doneSoFar: z.string(), stoppedAt: z.string(), bl
 const welcomeResponse = z.object({ step: z.string().min(5), minutes: z.number().positive() });
 const resourceResponse = z.object({ steps: z.array(z.object({ text: z.string().min(5), evidence: z.string().min(3) })) });
 const insightResponse = z.object({ text: z.string().min(5) });
+const chunkResponse = z.object({ chunks: z.array(z.object({ text: z.string().min(5).max(150) })).min(3).max(9) });
 export default function App() {
     const [state, setState] = useState<State>(readState);
     const [firstRun, setFirstRun] = useState(() => !localStorage.getItem(STORE));
@@ -206,6 +227,13 @@ export default function App() {
     const [editingBuddyOpen, setEditingBuddyOpen] = useState(false);
     const [editTaskId, setEditTaskId] = useState('');
     const [firstTasks, setFirstTasks] = useState(['', '', '']);
+    const [chunks, setChunks] = useState<Chunk[]>([]);
+    const [chunkIdx, setChunkIdx] = useState(0);
+    const [editingChunk, setEditingChunk] = useState(-1);
+    const [chunkDraft, setChunkDraft] = useState('');
+    const [welcomeNew, setWelcomeNew] = useState('');
+    const [pendingPick, setPendingPick] = useState('');
+    const planCtx = useRef({ id: '', note: '', where: '' });
     const hold = useRef<number | undefined>(undefined);
     const aiTimes = useRef<number[]>([]);
     const aiCache = useRef<Map<string, any>>(new Map());
@@ -236,10 +264,19 @@ export default function App() {
         return a.createdAt - b.createdAt;
     }), [state.tasks]);
     const [pickIndex, setPickIndex] = useState(0);
-    const availableTasks = sortedTasks.filter(t => t.status !== 'done for now' && t.completed.length < t.ladder.length);
+    const availableTasks = sortedTasks.filter(t => t.status !== 'done for now');
     const suggested = availableTasks[pickIndex % Math.max(1, availableTasks.length)] || availableTasks[0];
     const suggestedSize = fitSize(preferred(state), state);
     const suggestedIndex = suggested ? activeStepFor(suggested, suggestedSize) : 0;
+    useEffect(() => {
+        if (!pendingPick)
+            return;
+        const i = availableTasks.findIndex(t => t.id === pendingPick);
+        if (i >= 0) {
+            setPickIndex(i);
+            setPendingPick('');
+        }
+    }, [pendingPick, state.tasks]);
     const log = useCallback((event_type: string, task_id = '', details = '', extra: Partial<EventRow> = {}) => setState(s => ({ ...s, events: [...s.events.slice(-4999), { participant_code: s.participant, session_id: s.sessionId, mode: s.mode, event_type, task_id, time_virtual: new Date(now(s)).toISOString(), time_real: new Date().toISOString(), details, ...extra }] })), []);
     const updateTask = (id: string, fn: (t: Task) => Task) => setState(s => ({ ...s, tasks: s.tasks.map(t => t.id === id ? fn(t) : t) }));
     const notify = (m: string) => { setToast(m); window.setTimeout(() => setToast(''), 2400); };
@@ -299,6 +336,18 @@ export default function App() {
             return fallback();
         }
     };
+    const upgradeChunks = async (task: Task, plan: Chunk[]) => {
+        if (state.mode !== 'AI-assisted')
+            return;
+        const out = await callWithFallback<string[] | null>('chunks', 'chunks', { title: task.title, project: task.project, why: task.why, barrier: task.barrier, energy: state.energy, time: plan.reduce((a, c) => a + c.minutes, 0), chunks: plan.map(c => ({ name: c.name, minutes: c.minutes })) }, () => null, v => {
+            const parsed = chunkResponse.safeParse(v);
+            if (!parsed.success || parsed.data.chunks.length !== plan.length)
+                throw new Error('Invalid chunk plan');
+            return parsed.data.chunks.map(c => c.text);
+        });
+        if (out && planCtx.current.id === task.id)
+            setChunks(cur => cur.length === out.length ? cur.map((c, i) => ({ ...c, text: out[i], ai: true })) : cur);
+    };
     const startTask = (task: Task, index: number, reason = '') => {
         const resumed = task.status === 'parked' && !!task.parked;
         const t = now(state);
@@ -307,9 +356,19 @@ export default function App() {
         setActiveIndex(0);
         setScreen('step');
         setState(s => ({ ...s, tab: 'Today' }));
-        setTimer(120);
+        const gapDays = resumed && task.parked ? age(task.parked.parkedAt, state) : 0;
+        const planMinutes = gapDays >= 7 ? Math.min(state.minutes, 10) : state.minutes;
+        const resumeNote = resumed && task.parked ? task.parked.note : '';
+        const resumeWhere = resumed ? (task.parked?.reopenAt || task.resources[0]?.label || '') : '';
+        planCtx.current = { id: task.id, note: resumeNote, where: resumeWhere };
+        const plan = buildChunks(task, planMinutes, state.energy, resumeNote, resumeWhere);
+        setChunks(plan);
+        setChunkIdx(0);
+        setEditingChunk(-1);
+        setTimer(plan[0].minutes * 60);
         setTimerOn(false);
         setShowWelcome(false);
+        upgradeChunks(task, plan);
         setParkNote(task.parked?.note || '');
         setParkReason(task.parked?.reason || 'Interrupted');
         setParkRemind(task.parked?.remind ?? true);
@@ -374,7 +433,7 @@ export default function App() {
         }
     };
     const decideForMe = async () => {
-        const candidates = sortedTasks.filter(t => t.status !== 'done for now' && t.completed.length < t.ladder.length);
+        const candidates = sortedTasks.filter(t => t.status !== 'done for now');
         if (!candidates.length)
             return;
         const fallback = () => { const t = candidates[0]; return { taskId: t.id, step: ruleStep(t, fitSize(preferred(state), state)), minutes: mins[fitSize(preferred(state), state)], reason: t.status === 'parked' ? 'Because you left a note here and can pick up from it.' : t.dueDate ? `Because it is due ${new Date(t.dueDate).toLocaleDateString()} and fits your time.` : 'Because it is the oldest task waiting for a first step.' }; };
@@ -590,48 +649,72 @@ export default function App() {
         setParkSummary(null);
         notify('Saved. You’ll see this first when you come back.');
     };
-    const complete = () => {
-        if (!active)
-            return;
-        const stepIndex = activeIndex === 0 ? 0 : activeIndex === 1 ? active.currentSize : -1;
-        const step = stepIndex >= 0 ? active.ladder[stepIndex] : null;
-        if (step)
-            updateTask(active.id, t => ({ ...t, completed: [...t.completed, step.text], status: 'in progress', lastActiveAt: now(state), history: [...t.history, { at: now(state), action: 'step_confirmed', step: step.text }], saved: t.saved || active.resources.length > 0 }));
-        if (step)
-            log('step_confirmed', active.id, step.text);
-        else if (activeIndex === 2)
-            log('step_confirmed', active.id, 'Write one line on where you’ll start next time.');
+    const goChunk = (i: number) => {
+        setChunkIdx(i);
+        setTimer((chunks[i]?.minutes || 2) * 60);
         setTimerOn(false);
-        if (!active.feedbackAsked) {
-            setShowFeedback(true);
-        }
-        else
-            advanceSession();
+        setEditingChunk(-1);
     };
-    const advanceSession = () => {
-        if (!active)
+    const completeChunk = () => {
+        const c = chunks[chunkIdx];
+        if (!active || !c)
             return;
-        if (activeIndex === 0 && active.currentSize === 0) {
-            setActiveIndex(2);
-            updateTask(active.id, t => ({ ...t, sessionStep: 2 }));
-            setTimer(120);
-        }
-        else if (activeIndex === 0) {
-            setActiveIndex(1);
-            updateTask(active.id, t => ({ ...t, sessionStep: 1 }));
-            setTimer((active.ladder[active.currentSize]?.minutes || available(state)) * 60);
-        }
-        else if (activeIndex === 1) {
-            setActiveIndex(2);
-            updateTask(active.id, t => ({ ...t, sessionStep: 2 }));
-            setTimer(120);
-        }
-        else {
-            setParkNote('Write one line on where you’ll start next time.');
+        updateTask(active.id, t => ({ ...t, completed: [...t.completed, c.text], status: 'in progress', lastActiveAt: now(state), history: [...t.history, { at: now(state), action: 'step_confirmed', step: c.text }], saved: t.saved || active.resources.length > 0 }));
+        log('step_confirmed', active.id, c.text);
+        setTimerOn(false);
+        if (chunkIdx >= chunks.length - 1) {
+            setParkNote(active.parked?.note || '');
             setParkReason('Done for today');
             setShowPark(true);
             notify('That’s enough for now.');
         }
+        else if (chunkIdx === 0 && !active.feedbackAsked)
+            setShowFeedback(true);
+        else
+            goChunk(chunkIdx + 1);
+    };
+    const advanceSession = () => {
+        if (chunkIdx < chunks.length - 1)
+            goChunk(chunkIdx + 1);
+    };
+    const markFinished = () => {
+        if (!active)
+            return;
+        updateTask(active.id, t => ({ ...t, status: 'done for now', parked: null, lastActiveAt: now(state), history: [...t.history, { at: now(state), action: 'task_finished' }] }));
+        log('task_finished', active.id, active.title);
+        setScreen('home');
+        setActiveId('');
+        setTimerOn(false);
+        notify('Marked as finished.');
+    };
+    const resizePlan = (delta: -1 | 1) => {
+        if (!active || !chunks.length)
+            return;
+        const total = chunks.reduce((a, c) => a + c.minutes, 0);
+        const options = [10, 25, 45];
+        const target = delta < 0 ? [...options].reverse().find(o => o < total) : options.find(o => o > total);
+        if (!target) {
+            notify(delta < 0 ? 'This is already the smallest plan.' : 'This is already the longest plan.');
+            return;
+        }
+        const plan = buildChunks(active, target, state.energy, planCtx.current.note, planCtx.current.where);
+        const idx = Math.min(chunkIdx, plan.length - 1);
+        setState(s => ({ ...s, minutes: target as 10 | 25 | 45 }));
+        setChunks(plan);
+        setChunkIdx(idx);
+        setTimer(plan[idx].minutes * 60);
+        setTimerOn(false);
+        setEditingChunk(-1);
+        log('step_adjusted', active.id, delta < 0 ? 'Too big' : 'Too small');
+        notify(`Plan is now ${target} minutes.`);
+        upgradeChunks(active, plan);
+    };
+    const saveChunkEdit = () => {
+        if (!active || editingChunk < 0)
+            return;
+        setChunks(cs => cs.map((c, i) => i === editingChunk ? { ...c, text: chunkDraft.trim() || c.text, ai: false } : c));
+        setEditingChunk(-1);
+        log('step_edited', active.id, 'Chunk edited');
     };
     const answerFeedback = (answer: string) => {
         if (!active)
@@ -655,21 +738,6 @@ export default function App() {
             log('welcome_back_shown', oldParked.id, `${days} days away`);
         }
     }, [oldParked?.id, screen, state.tab, showWelcome, firstRun]);
-    useEffect(() => {
-        if (!showWelcome || !welcomeTask)
-            return;
-        const t = state.tasks.find(x => x.id === welcomeTask);
-        if (!t?.parked)
-            return;
-        const days = age(t.parked.parkedAt, state);
-        const maxMinutes = mins[welcomeSize];
-        callWithFallback('welcome_back', 'welcome_back', { title: t.title, note: t.parked.note, days, maxMinutes, energy: state.energy, barrier: t.barrier }, () => ({ step: t.ladder[welcomeSize].text, minutes: maxMinutes }), v => {
-            const parsed = welcomeResponse.safeParse(v);
-            if (!parsed.success || parsed.data.minutes !== maxMinutes)
-                throw new Error('Invalid return step');
-            return parsed.data;
-        }).then(out => updateTask(t.id, x => ({ ...x, ladder: x.ladder.map((step, i) => i === welcomeSize ? { ...step, text: out.step, minutes: out.minutes, ai: state.mode === 'AI-assisted' } : step) })));
-    }, [showWelcome, welcomeTask]);
     const untouched = state.nudges[1] ? state.tasks.find(t => t.status !== 'done for now' && t.status !== 'parked' && age(t.lastActiveAt, state) >= 2 && !state.bannerDismissed.includes(t.id)) : undefined;
     const earlyNudge = state.nudges[0] ? state.tasks.map(t => {
         if (!t.dueDate || t.status === 'done for now')
@@ -807,25 +875,28 @@ export default function App() {
         }}><section className={`sheet ${cls}`}><div className="sheet-head"><h2>{title}</h2><button className="icon-btn" onClick={close} aria-label="Close"><X /></button></div>{body}</section></div>;
     const todayView = <><div className="dayline">{new Date(vnow).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}</div><h1>Good {new Date(vnow).getHours() < 12 ? 'morning' : new Date(vnow).getHours() < 17 ? 'afternoon' : 'evening'}.</h1>
  {state.tasks.find(t => t.status === 'parked' && t.parked && t.parked.remind && age(t.parked.parkedAt, state) < 2) && (() => { const t = state.tasks.find(t => t.status === 'parked' && t.parked && t.parked.remind && age(t.parked.parkedAt, state) < 2)!; return <div className="note-card"><div className="eyebrow">YESTERDAY’S NOTE</div><p>“{t.parked?.note}”</p><button className="secondary" onClick={() => startTask(t, activeStepFor(t, 0), 'Reopened yesterday’s note')}>Reopen {t.parked?.reopenAt || t.resources[0]?.label || 'task'} {t.resources[0]?.position && !t.parked?.reopenAt ? `· ${t.resources[0].position}` : ''}</button></div>; })()}
- <section className="choice-block"><label>How is your energy?</label><div className="chips">{(['Low', 'Medium', 'High'] as const).map(x => <button className={state.energy === x ? 'selected' : ''} onClick={() => setState(s => ({ ...s, energy: x }))} key={x}>{x}</button>)}</div><label>Time you have?</label><div className="chips">{([10, 25, 45] as const).map(x => <button className={state.minutes === x ? 'selected' : ''} onClick={() => setState(s => ({ ...s, minutes: x }))} key={x}>{x} min</button>)}</div></section>
- {suggested && <section className="step-card"><div className="eyebrow">TODAY’S STEP · {mins[suggestedSize]} MIN</div><h2>{suggested.ladder[suggestedIndex]?.text || 'Choose a small next step'}</h2><p className="muted">{suggested.title}</p><div className="split-actions"><button className="secondary" onClick={() => changeSize(-1, suggested, suggestedIndex)}>Too big</button><button className="secondary" onClick={() => changeSize(1, suggested, suggestedIndex)}>Too small</button></div>{state.mode === 'AI-assisted' && (suggestedSize === 3 || mins[suggestedSize + 1] > state.minutes) && <button className="text-link" onClick={() => anotherWay(suggested, suggestedIndex)}>Another way</button>}{suggestedIndex > 0 && <p className="warmup">First a 2-minute warm-up, then this step.</p>}<button className="primary full" onClick={openSuggested}>Start with a 2-minute starter</button><button className="text-link" onClick={decideForMe}>Decide for me <ArrowRight size={15}/></button><p className="reason">{suggested.status === 'parked' ? 'Picked up from where you stopped.' : suggested.dueDate ? `A good next step for a task due ${new Date(suggested.dueDate).toLocaleDateString()}.` : 'One manageable step, based on your time and energy.'}</p></section>}
- {!suggested && <section className="step-card"><h2>{state.tasks.length ? 'Everything here is done for now.' : 'Add your first big task'}</h2><p className="muted">{state.tasks.length ? 'Add another task whenever you are ready.' : 'Name one thing you keep putting off. We will make the first step small.'}</p><button className="primary full" onClick={openAdd}>Add a task</button></section>}
  {(untouched || (!untouched && earlyNudge) || (!untouched && !earlyNudge && followUp)) && <div className="nudge-banner"><div><b>{untouched ? (untouched.ignoredNudges >= 3 ? 'What’s getting in the way?' : 'A gentle nudge') : earlyNudge ? 'A small deadline check-in' : 'A saved resource to revisit'}</b><p>{untouched ? (untouched.ignoredNudges >= 3 ? 'Choose what is making this step difficult.' : 'This task has been waiting for a little while. A tiny start is enough.') : earlyNudge ? `You’re around ${earlyNudge.milestone}% of the way to the deadline for ${earlyNudge.task.title}.` : `You saved a resource for ${followUp?.title}. Would now be a useful time to look at it?`}</p></div>{untouched && untouched.ignoredNudges >= 3 ? <div className="chip-wrap">{barriers.map(b => <button className="chip" key={b} onClick={() => { updateTask(untouched.id, t => ({ ...t, barrier: b, ignoredNudges: 0, lastActiveAt: now(state) })); notify('Thanks. We’ll make the next step fit this barrier.'); }}>{b}</button>)}</div> : <div className="nudge-actions"><button className="primary small" onClick={() => untouched ? nudge('Do 2 minutes') : earlyNudge ? earlyAction('Do 2 minutes') : followUp && startTask(followUp, 0, 'Resource follow-up')}>Do 2 minutes</button><button onClick={() => untouched ? nudge('Later') : earlyNudge ? earlyAction('Later') : followUp && log('nudge_snoozed', followUp.id, 'Resource follow-up')}>Later</button><button onClick={() => untouched ? nudge('Stop reminding me') : earlyNudge ? earlyAction('Stop reminding me') : followUp && log('nudge_dismissed', followUp.id, 'Resource follow-up')}>Stop reminding me</button></div>}</div>}
- <div className="section-row"><h3>Your tasks</h3><button className="text-link" onClick={() => setShowTasks(true)}>All tasks ({state.tasks.length}) <ArrowRight size={15}/></button></div>{availableTasks.length > 1 && <button className="text-link pick-another" onClick={() => setPickIndex(i => i + 1)}>Pick another task <RotateCcw size={14}/></button>}<button className="text-link" onClick={openAdd}><Plus size={15}/> Add a task</button></>;
-    const sessionParts = active && active.currentSize === 0 && activeIndex !== 1 ? [0, 2] : [0, 1, 2];
-    const stepView = active && <><div className="step-nav"><button className="text-link" onClick={() => { setScreen('home'); setTimerOn(false); }}><ChevronLeft size={17}/> Today</button><button className="secondary" onClick={() => { setParkNote(active.parked?.note || ''); setShowPark(true); }}>Park it</button></div><div className="eyebrow">STEP {sessionParts.indexOf(activeIndex) + 1} OF {sessionParts.length} · {activeIndex === 0 ? '2-MINUTE STARTER' : activeIndex === 1 ? `${active.ladder[active.currentSize]?.minutes || state.minutes}-MINUTE FOCUS` : '2-MINUTE WRAP-UP'}</div><h1 className="step-title">{activeIndex === 0 ? active.ladder[0].text : activeIndex === 1 ? active.ladder[active.currentSize]?.text || active.ladder[1].text : 'Write one line on where you’ll start next time.'}</h1><p className="muted">{active.project || active.title}</p><div className="timer-card"><div className="timer-face">{String(Math.floor(timer / 60)).padStart(2, '0')}:{String(timer % 60).padStart(2, '0')}</div><p className="muted">{timer === 0 ? 'Time’s up. Nice work.' : 'A quiet timer. No sound.'}</p><div className="timer-actions"><button className="primary" onClick={() => {
+ <section className="choice-block"><label>How is your energy?</label><div className="chips">{(['Low', 'Medium', 'High'] as const).map(x => <button className={state.energy === x ? 'selected' : ''} onClick={() => setState(s => ({ ...s, energy: x }))} key={x}>{x}</button>)}</div><label>How much time do you have?</label><div className="chips">{([10, 25, 45] as const).map(x => <button className={state.minutes === x ? 'selected' : ''} onClick={() => setState(s => ({ ...s, minutes: x }))} key={x}>{x} min</button>)}</div></section>
+ {suggested && <section className="lock-block"><button className="primary full lock-button" onClick={openSuggested}>Let’s lock in</button><p className="lock-help">We pick one task and split it into small chunks that fit your time.</p></section>}
+ {!suggested && <section className="step-card"><h2>{state.tasks.length ? 'Everything here is done for now.' : 'Add your first big task'}</h2><p className="muted">{state.tasks.length ? 'Add another task whenever you are ready.' : 'Name one thing you keep putting off. We will make the first step small.'}</p><button className="primary full" onClick={openAdd}>Add a task</button></section>}
+ {availableTasks.length > 0 && (() => { const pos = Math.max(0, availableTasks.findIndex(x => x.id === suggested?.id)); const shown = availableTasks.slice(0, Math.max(3, pos + 1)); return <><h3 className="top-title">{shown.length > 3 ? 'Your tasks' : 'Your top three'}</h3><div className="top-list">{shown.map((t, i) => <button key={t.id} className={`top-task ${t.id === suggested?.id ? 'up-next' : ''}`} onClick={() => setPickIndex(i)}><span className="top-num">{i + 1}</span><span className="grow top-name">{t.title}</span>{t.id === suggested?.id && <span className="up-tag">UP NEXT</span>}</button>)}</div></>; })()}
+<div className="section-row"><button className="text-link" onClick={() => setShowTasks(true)}>All tasks ({state.tasks.length}) <ArrowRight size={15}/></button><button className="text-link" onClick={openAdd}><Plus size={15}/> Add a task</button></div></>;
+    const planTotal = chunks.reduce((a, c) => a + c.minutes, 0);
+    const curChunk = chunks[chunkIdx];
+    const planView = active && curChunk && <><div className="step-nav"><button className="text-link" onClick={() => { setScreen('home'); setTimerOn(false); }}><ChevronLeft size={17}/> Today</button><button className="secondary" onClick={() => { setParkNote(active.parked?.note || ''); setShowPark(true); }}>Park it</button></div><div className="eyebrow">LOCKED IN · {planTotal} MIN · {state.energy.toUpperCase()} ENERGY</div><h1 className="step-title">{active.title}</h1>{active.project && <p className="muted">{active.project}</p>}<div className="timer-card"><div className="eyebrow">NOW · {curChunk.name.toUpperCase()} · {curChunk.minutes} MIN</div><div className="timer-face">{String(Math.floor(timer / 60)).padStart(2, '0')}:{String(timer % 60).padStart(2, '0')}</div><p className="muted">{timer === 0 ? 'Time’s up. Nice work.' : 'A quiet timer. No sound.'}</p><div className="timer-actions"><button className="primary" onClick={() => {
             setTimerOn(v => !v);
             if (!timerOn)
                 log('timer_started', active.id);
-        }} disabled={timer === 0}>{timerOn ? <Pause size={17}/> : <Play size={17}/>} {timerOn ? 'Pause' : 'Start timer'}</button>{!timerOn && <button className="secondary" onClick={() => { setTimer(activeIndex === 1 ? (active.ladder[active.currentSize]?.minutes || state.minutes) * 60 : 120); setTimerOn(false); }}>Reset</button>}</div></div>
- <button className={`${timer === 0 ? 'primary' : 'secondary'} full done-button`} onClick={complete}><Check size={17}/> Mark step done</button>
- <h3>Resources for this step</h3>{active.resources.length ? active.resources.map(r => <div className="resource-row" key={r.id}><FileText /><div className="grow"><b>{r.label}</b><small>{r.position || r.type}</small></div><button className="secondary compact" onClick={() => openResource(r)}>{r.type === 'link' ? 'Open' : 'Resume'}</button></div>) : <p className="muted">No resources attached yet.</p>}<button className="text-link" onClick={() => { setResourceName(''); setResourceValue(''); setResourceKind('note'); setShowResourceAdd(true); }}><Plus size={15}/> Add a resource</button>
- {activeIndex === 1 && <div className="size-box"><label>Not the right size?</label><div className="split-actions"><button className="secondary" onClick={() => changeSize(-1, active, active.currentSize)}>Too big</button><button className="secondary" onClick={() => changeSize(1, active, active.currentSize)}>Too small</button></div>{state.mode === 'AI-assisted' && (active.currentSize === 3 || mins[active.currentSize + 1] > state.minutes) && <button className="text-link" onClick={() => anotherWay(active, active.currentSize)}>Another way</button>}</div>}{activeIndex === 1 && active.ladder[active.currentSize]?.source && <p className="source-note">{active.ladder[active.currentSize].source}</p>}{activeIndex !== 2 && active.ladder[activeIndex === 1 ? active.currentSize : 0]?.ai && <div className="ai-feedback"><span>Was this step helpful?</span><button onClick={() => { log('feedback_helpful', active.id, 'Helpful'); notify('Thanks for the feedback.'); }}><ThumbsUp size={16}/></button><button onClick={() => { log('feedback_helpful', active.id, 'Not helpful'); notify('Thanks. We’ll use this to improve the steps.'); }}><ThumbsDown size={16}/></button></div>}</>;
+        }} disabled={timer === 0}>{timerOn ? <Pause size={17}/> : <Play size={17}/>} {timerOn ? 'Pause' : 'Start timer'}</button>{!timerOn && <button className="secondary" onClick={() => { setTimer(curChunk.minutes * 60); setTimerOn(false); }}>Reset</button>}</div></div>
+ <button className={`${timer === 0 ? 'primary' : 'secondary'} full done-button`} onClick={completeChunk}><Check size={17}/> {chunkIdx < chunks.length - 1 ? 'Done with this chunk' : 'Finish: save where I stopped'}</button>{chunkIdx === chunks.length - 1 && <button className="text-link full" onClick={markFinished}>This task is finished</button>}
+ <h3>Your chunks</h3><ol className="chunk-list">{chunks.map((c, i) => <li key={i} className={`chunk ${i < chunkIdx ? 'done' : i === chunkIdx ? 'now' : ''}`}><span className="chunk-mark">{i < chunkIdx ? '✓' : i + 1}</span><div className="grow">{editingChunk === i ? <><textarea rows={2} value={chunkDraft} onChange={e => setChunkDraft(e.target.value)} aria-label="Edit this chunk"/><div className="chunk-edit-actions"><button className="primary compact-btn" onClick={saveChunkEdit}>Save</button><button className="text-link" onClick={() => setEditingChunk(-1)}>Cancel</button></div></> : <b>{c.text}</b>}<small>{c.name} · {c.minutes} min{c.ai ? ' · written by AI' : ''}</small></div>{i >= chunkIdx && editingChunk !== i && <button className="text-link chunk-edit" onClick={() => { setEditingChunk(i); setChunkDraft(c.text); }} aria-label={`Edit chunk ${i + 1}`}>Edit</button>}</li>)}</ol>
+ <div className="size-box"><label>Not the right size?</label><div className="split-actions"><button className="secondary" onClick={() => resizePlan(-1)}>Make it smaller</button><button className="secondary" onClick={() => resizePlan(1)}>Make it bigger</button></div><p className="fine">This changes the whole plan: 10, 25 or 45 minutes.</p></div>
+ <h3>Resources</h3>{active.resources.length ? active.resources.map(r => <div className="resource-row" key={r.id}><FileText /><div className="grow"><b>{r.label}</b><small>{r.position || r.type}</small></div><button className="secondary compact" onClick={() => openResource(r)}>{r.type === 'link' ? 'Open' : 'Resume'}</button></div>) : <p className="muted">No resources attached yet.</p>}<button className="text-link" onClick={() => { setResourceName(''); setResourceValue(''); setResourceKind('note'); setShowResourceAdd(true); }}><Plus size={15}/> Add a resource</button>{curChunk.ai && <div className="ai-feedback"><span>Were these chunks helpful?</span><button onClick={() => { log('feedback_helpful', active.id, 'Helpful'); notify('Thanks for the feedback.'); }}><ThumbsUp size={16}/></button><button onClick={() => { log('feedback_helpful', active.id, 'Not helpful'); notify('Thanks. We’ll use this to improve the chunks.'); }}><ThumbsDown size={16}/></button></div>}</>;
     const buddyView = <><p className="eyebrow">YOUR SUPPORT, ON YOUR TERMS</p><h1>Study buddy</h1><div className="buddy-row"><div className="avatar">{state.buddyName.slice(0, 1).toUpperCase()}</div><div className="grow"><b>{state.buddyName}</b><small>Sees only your next step</small></div><button className="secondary compact" onClick={() => { setBuddyDraft(state.buddyName); setEditingBuddyOpen(true); }}>Change</button></div><div className="dashed-panel"><div className="eyebrow">WHAT {state.buddyName.toUpperCase()} SEES</div><b>Next step: {suggested?.ladder[suggestedIndex]?.text || 'A small step when you are ready.'}</b><p className="muted">{suggested?.dueDate ? `Due ${new Date(suggested.dueDate).toLocaleDateString()}` : 'Only the next step is visible.'} · untouched for {suggested ? age(suggested.lastActiveAt, state) : 0} days</p></div><h3>Nudges</h3>{['Early nudges at 25%, 50% and 75% of the way to a deadline', `Gentle ping to ${state.buddyName} if a step sits untouched for 2 days`, 'Follow-up 3 days after I save something'].map((x, i) => <label className="check-row" key={x}><input type="checkbox" checked={state.nudges[i]} onChange={e => setState(s => ({ ...s, nudges: s.nudges.map((v, j) => j === i ? e.target.checked : v) }))}/><span>{x}</span></label>)}<h3>Shared reading list</h3>{['Smith 2019 · abstract', 'Note-taking tutorial · first 5 minutes', ...state.tasks.flatMap(t => t.resources.map(r => r.label)).slice(0, 5)].map((x, i) => <label className="check-row" key={`${x}-${i}`}><input type="checkbox" checked={state.sharedResources[i] ?? false} onChange={e => setState(s => ({ ...s, sharedResources: Array.from({ length: Math.max(s.sharedResources.length, i + 1) }, (_, j) => j === i ? e.target.checked : (s.sharedResources[j] ?? false)) }))}/><span>{x}</span></label>)}<p className="fine">Mock only. Nothing is sent to another person.</p></>;
     const reviewView = <><p className="eyebrow">THIS WEEK</p><h1>Weekly review</h1><h3>What moved</h3>{state.events.filter(e => e.event_type === 'step_confirmed' && vnow - new Date(e.time_virtual).getTime() <= 7 * DAY).slice(-8).reverse().map((e, i) => <div className="review-line" key={`${e.time_real}-${i}`}><Check size={16}/><div><b>{e.details}</b><small>{state.tasks.find(t => t.id === e.task_id)?.title || 'Task'}</small></div></div>)}{!state.events.some(e => e.event_type === 'step_confirmed' && vnow - new Date(e.time_virtual).getTime() <= 7 * DAY) && <p className="muted">Your completed steps will appear here.</p>}<h3>What is stuck</h3>{state.tasks.filter(t => t.status !== 'done for now' && age(t.lastActiveAt, state) >= 4).slice(0, 2).map(t => <div className="stuck-card" key={t.id}><div><b>{t.title}</b><small>Untouched for {age(t.lastActiveAt, state)} days</small></div><button className="secondary compact" onClick={() => { const idx = activeStepFor(t, t.currentSize); const next = Math.max(0, idx - 1) as Size; updateTask(t.id, x => ({ ...x, currentSize: next, ladder: x.ladder.map((st, i) => i === idx ? { ...st, minutes: mins[next], text: `Take a smaller first action for: ${x.title}` } : st) })); notify('Made the next step smaller.'); }}>Make it smaller</button></div>)}<h3>Saved vs used</h3><div className="bar-track"><div style={{ width: `${state.tasks.reduce((n, t) => n + t.resources.filter(r => r.used).length, 0) / Math.max(1, state.tasks.reduce((n, t) => n + t.resources.length, 0)) * 100}%` }}/></div><p className="muted">{state.tasks.reduce((n, t) => n + t.resources.filter(r => r.used).length, 0)} of {state.tasks.reduce((n, t) => n + t.resources.length, 0)} saved items used. Pick one for next week.</p><div className="dashed-panel">Active on {new Set(state.events.filter(e => (e.event_type === 'step_started' || e.event_type === 'resume' || e.event_type === 'step_confirmed') && vnow - new Date(e.time_virtual).getTime() <= 7 * DAY).map(e => dateKey(new Date(e.time_virtual).getTime()))).size} of 7 days. Days away pause your streak and never reset it. No scores, just a picture of the week.</div><button className="primary full" onClick={() => { setCarryId(state.tasks.find(t => t.status !== 'done for now')?.id || ''); setShowPlan(true); }}>Plan a light next week</button>{!state.patternsHidden && <section className="patterns-card"><div className="section-row"><h3>Patterns</h3><button className="text-link" onClick={() => setState(s => ({ ...s, patternsHidden: true }))}>Hide</button></div>{patterns.count < 5 ? <p className="muted">Not enough data yet.</p> : <><p>{insightText || `Based on ${patterns.count} sessions. Your recorded steps and barriers will appear here.`}</p><button className="secondary compact" disabled={patternBusy} onClick={generatePatterns}>{patternBusy ? 'Thinking…' : 'Summarise patterns'}</button><small>Based on {patterns.count} sessions.</small></>}</section>}</>;
     const settingsView = <><p className="eyebrow">PREFERENCES</p><h1>Settings</h1><div className="settings-card"><h3>Start over</h3><p className="muted">Clears your tasks from this browser and returns to the first screen. There is no account to manage.</p><button className="secondary" onClick={startOver}>Reset everything</button></div><div className="settings-card"><h3>Install app</h3><p className="muted">Add Next Step to your device for a focused, app-like experience.</p><button className="secondary" onClick={install}>Install app</button><small>iPhone: Share, then Add to Home Screen.</small></div><p className="fine">Task history stays in this browser’s local storage. No account is required.</p></>;
     return <main className="app-shell">{screen === 'home' && topBar}<div className={`app-content ${screen === 'step' ? 'step-screen' : ''}`}>
- {firstRun && screen === 'home' ? <section className="first-run"><img src={logoUrl} alt="Next Step"/><h1>What are your top three big tasks?</h1><p>The ones you keep putting off. We will turn each into one small first step. No account needed.</p>{[0, 1, 2].map(i => <input key={i} className="first-input" value={firstTasks[i]} onChange={e => setFirstTasks(v => v.map((x, j) => j === i ? e.target.value : x))} placeholder={['e.g. Finish the literature review', 'e.g. Study for the entrance exam', 'e.g. Reply to the client'][i]} aria-label={`Big task ${i + 1}`}/>)}<button className="primary full" disabled={!firstTasks.some(x => x.trim())} onClick={startWithTasks}>Start with these</button><button className="text-link" onClick={startWithSamples}>Or try it with sample tasks</button></section> : screen === 'step' ? stepView : state.tab === 'Today' ? todayView : state.tab === 'Buddy' ? buddyView : state.tab === 'Review' ? reviewView : settingsView}
+ {firstRun && screen === 'home' ? <section className="first-run"><img src={logoUrl} alt="Next Step"/><h1>What are your top three big tasks?</h1><p>The ones you keep putting off. When you are ready, we will split one into small chunks. No account needed.</p>{[0, 1, 2].map(i => <input key={i} className="first-input" value={firstTasks[i]} onChange={e => setFirstTasks(v => v.map((x, j) => j === i ? e.target.value : x))} placeholder={['e.g. Finish the literature review', 'e.g. Study for the entrance exam', 'e.g. Reply to the client'][i]} aria-label={`Big task ${i + 1}`}/>)}<button className="primary full" disabled={!firstTasks.some(x => x.trim())} onClick={startWithTasks}>Start with these</button><button className="text-link" onClick={startWithSamples}>Or try it with sample tasks</button></section> : screen === 'step' ? planView : state.tab === 'Today' ? todayView : state.tab === 'Buddy' ? buddyView : state.tab === 'Review' ? reviewView : settingsView}
  </div>
  {screen === 'home' && !firstRun && <nav className="bottom-nav"><button className={state.tab === 'Today' ? 'active' : ''} onClick={() => setState(s => ({ ...s, tab: 'Today' }))}><Home /><span>Today</span></button><button className={state.tab === 'Buddy' ? 'active' : ''} onClick={() => setState(s => ({ ...s, tab: 'Buddy' }))}><Users /><span>Buddy</span></button><button className={state.tab === 'Review' ? 'active' : ''} onClick={() => setState(s => ({ ...s, tab: 'Review' }))}><CalendarDays /><span>Review</span></button></nav>}
  {toast && <div className="toast" role="status">{toast}</div>}{aiNote && <button className="ai-note" onClick={() => setAiNote('')}>{aiNote} <X size={13}/></button>}
@@ -900,7 +971,20 @@ export default function App() {
             if (!t?.parked)
                 return null;
             const days = age(t.parked.parkedAt, state);
-            return <div className="welcome-screen"><div className="welcome-inner"><div className="eyebrow">NEXT STEP</div><h1>Welcome back</h1><p className="subhead">It has been {days} days. No catch-up needed.</p><div className="note-card"><div className="eyebrow">WHERE YOU LEFT OFF</div><blockquote>“{t.parked.note}”</blockquote>{(t.parked.reopenAt || t.resources[0]) && <p>{t.parked.reopenAt || `${t.resources[0].label} · ${t.resources[0].position || 'Saved resource'}`}</p>}</div><div className="step-card"><div className="eyebrow">EASING BACK IN · {mins[welcomeSize]} MIN</div><h2>{t.ladder[welcomeSize].text}</h2><button className="primary full" onClick={() => { setShowWelcome(false); reopen(t, welcomeSize); }}>Reopen and start</button><button className="secondary full" onClick={() => { setShowWelcome(false); setState(s => ({ ...s, tab: 'Today' })); notify('Choose a different step on Today.'); }}>Pick a different step</button></div><div className="dashed-panel">Lighter plan today: 1 step, nothing carried over from days away.</div><div className="dashed-panel">Your streak is paused, not reset.</div><button className="text-link" onClick={() => setShowWelcome(false)}>Not now</button></div></div>;
+            const others = sortedTasks.filter(x => x.id !== t.id && x.status !== 'done for now').slice(0, 3);
+            const pick = (x: Task) => { setShowWelcome(false); startTask(x, 0, 'Welcome back pick'); };
+            const startNew = () => {
+                const title = welcomeNew.trim();
+                if (!title)
+                    return;
+                const nt = makeTask(safeId(), title, defaultLadder(title, ''), now(state));
+                setState(s => ({ ...s, tasks: [nt, ...s.tasks], events: [...s.events, ...taskCreatedEvents(s, [nt])], tab: 'Today' }));
+                setPendingPick(nt.id);
+                setWelcomeNew('');
+                setShowWelcome(false);
+                log('welcome_back_new_task', nt.id, title);
+            };
+            return <div className="welcome-screen"><div className="welcome-inner"><div className="eyebrow">NEXT STEP</div><h1>Welcome back</h1><p className="subhead">It has been {days} days. Nothing is overdue.</p><h3>Pick up a task</h3><button className="welcome-task left-off" onClick={() => pick(t)}><span className="welcome-top"><b>{t.title}</b><span className="up-tag">LEFT OFF HERE</span></span><small>You wrote: “{t.parked.note}”</small>{(t.parked.reopenAt || t.resources[0]) && <small>{t.parked.reopenAt || `${t.resources[0].label} · ${t.resources[0].position || 'Saved resource'}`}</small>}</button>{others.map(x => <button className="welcome-task" key={x.id} onClick={() => pick(x)}><b>{x.title}</b></button>)}<p className="fine">After a break we start small, with a shorter first chunk.</p><h3>Or start something new</h3><div className="new-task-row"><input className="first-input" value={welcomeNew} onChange={e => setWelcomeNew(e.target.value)} placeholder="What do you want to work on?" aria-label="New task name"/><button className="primary" disabled={!welcomeNew.trim()} onClick={startNew}>Start</button></div><button className="text-link" onClick={() => setShowWelcome(false)}>Not now, go to Today</button></div></div>;
         })()}
  {showTest && modal('Research Test Panel', <><p className="muted">Private research controls. Long-press the logo for one second to open this panel.</p><div className="test-controls"><button className="secondary" onClick={() => setState(s => ({ ...s, virtualOffset: s.virtualOffset + 1 }))}>+1 day</button><button className="secondary" onClick={() => setState(s => ({ ...s, virtualOffset: s.virtualOffset + 3 }))}>+3 days</button><button className="secondary" onClick={() => setState(s => ({ ...s, virtualOffset: s.virtualOffset + 7 }))}>+7 days</button><button className="secondary" onClick={() => setState(s => ({ ...s, virtualOffset: 0, lastWelcomeDay: '' }))}><RotateCcw size={15}/> Reset time</button></div><p className="fine">Virtual date: {new Date(vnow).toLocaleString()}</p><label>Participant code</label><input value={state.participant} onChange={e => setState(s => ({ ...s, participant: e.target.value }))} placeholder="e.g. P01"/><label>Session ID</label><div className="inline-field"><input value={state.sessionId} onChange={e => setState(s => ({ ...s, sessionId: e.target.value }))}/><button className="secondary compact" onClick={() => setState(s => ({ ...s, sessionId: `NS-${safeId().toUpperCase()}` }))}>New</button></div><label>Mode</label><div className="segmented"><button className={state.mode === 'AI-assisted' ? 'active' : ''} onClick={() => setState(s => ({ ...s, mode: 'AI-assisted' }))}>AI-assisted</button><button className={state.mode === 'Rule-based' ? 'active' : ''} onClick={() => setState(s => ({ ...s, mode: 'Rule-based' }))}>Rule-based</button></div><div className="test-controls"><button className="secondary" onClick={loadSamples}>Load sample tasks</button><button className="secondary" onClick={clearAllData}><Trash2 size={15}/> Clear all data</button></div><div className="section-row"><h3>Event log ({state.events.length})</h3><div className="inline-actions"><button className="secondary compact" onClick={copyEvents}><Copy size={14}/> Copy CSV</button><button className="secondary compact" onClick={exportEvents}><Download size={14}/> Download CSV</button></div></div><div className="event-table">{state.events.slice(-80).reverse().map((e, i) => <div className="event-entry" key={`${e.time_real}-${i}`}><b>{e.event_type}</b><small>{e.task_id || '—'} · {new Date(e.time_virtual).toLocaleString()} · {e.mode}</small><small>{e.details}</small>{e.latency_ms !== undefined && <small>{e.latency_ms}ms · fallback: {String(!!e.fallback_used)}</small>}</div>)}</div><h3>Derived measures by mode</h3><div className="table-wrap"><table><thead><tr><th>Mode</th><th>Sessions</th><th>Starts</th><th>Avg initiation ms</th><th>Resumes</th><th>Avg parked→resume ms</th><th>Adjustments</th><th>Ignored nudges</th></tr></thead><tbody>{derived.map(d => <tr key={d.mode}><td>{d.mode}</td><td>{d.sessions}</td><td>{d.initiations}</td><td>{d.avgStart}</td><td>{d.resumes}</td><td>{d.avgResume}</td><td>{d.adjustments}</td><td>{d.ignored}</td></tr>)}</tbody></table></div><h3>Idea map</h3><ol className="idea-list"><li>Time-and-energy picker — Today</li><li>Too big / Too small and 2-minute starter — Today, Step</li><li>Welcome back card — Return flow</li><li>Gentle return — Welcome back</li><li>Remember where you stopped — Park it, Reopen</li><li>Saved resources linked to the step — Step view</li><li>Park it — Step view</li><li>Study buddy and early nudges — Buddy</li><li>Turn a saved tutorial into a first step — Resources</li></ol></>, () => setShowTest(false), 'large-sheet')}
  {showPlan && modal('Plan a light next week', <><p className="muted">Choose one task to carry forward. Keep the plan light.</p><select value={carryId} onChange={e => setCarryId(e.target.value)}>{state.tasks.filter(t => t.status !== 'done for now').map(t => <option value={t.id} key={t.id}>{t.title}</option>)}</select><button className="primary full" onClick={() => {

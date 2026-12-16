@@ -1001,3 +1001,217 @@ th,td {
 .more-options[open]>summary::before {
   content:'–'
 }
+
+.lock-block {
+  margin:18px 0 6px
+}
+.lock-button {
+  min-height:58px;
+  font-size:18px;
+  font-weight:800;
+  border-radius:16px
+}
+.lock-help {
+  margin:10px 0 0;
+  text-align:center;
+  font-size:13px;
+  line-height:1.5;
+  color:#5F5F59
+}
+.top-title {
+  margin:22px 0 8px;
+  font-size:16px
+}
+.top-list {
+  display:flex;
+  flex-direction:column;
+  gap:8px
+}
+.top-task {
+  display:flex;
+  align-items:center;
+  gap:12px;
+  min-height:52px;
+  padding:8px 14px;
+  border:1px solid #E4E4DF;
+  border-radius:14px;
+  background:#fff;
+  text-align:left;
+  font-size:15px;
+  font-weight:600;
+  color:#111
+}
+.top-task.up-next {
+  border-color:#111
+}
+.top-num {
+  flex:none;
+  width:28px;
+  height:28px;
+  border-radius:999px;
+  background:#E4E4DF;
+  color:#5F5F59;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  font-size:13px;
+  font-weight:700
+}
+.top-task.up-next .top-num {
+  background:#111;
+  color:#fff
+}
+.up-tag {
+  font-size:12px;
+  font-weight:700;
+  color:#2F5BEA;
+  white-space:nowrap
+}
+.chunk-list {
+  list-style:none;
+  margin:8px 0 0;
+  padding:0;
+  display:flex;
+  flex-direction:column;
+  gap:8px
+}
+.chunk {
+  display:flex;
+  align-items:center;
+  gap:12px;
+  min-height:56px;
+  padding:8px 14px;
+  border:1px solid #E4E4DF;
+  border-radius:14px;
+  background:#F7F7F5
+}
+.chunk.now {
+  background:#fff;
+  border-color:#2F5BEA
+}
+.chunk.done b {
+  color:#6B6B66;
+  text-decoration:line-through
+}
+.chunk .grow {
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+  min-width:0
+}
+.chunk b {
+  font-size:15px;
+  font-weight:600
+}
+.chunk small {
+  font-size:12px;
+  color:#5F5F59
+}
+.chunk textarea {
+  width:100%;
+  border:1px solid #D9D9D2;
+  border-radius:10px;
+  padding:8px 10px;
+  font-size:14px;
+  font-family:inherit
+}
+.chunk-mark {
+  flex:none;
+  width:28px;
+  height:28px;
+  border-radius:999px;
+  background:#E4E4DF;
+  color:#5F5F59;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  font-size:13px;
+  font-weight:700
+}
+.chunk.now .chunk-mark {
+  background:#2F5BEA;
+  color:#fff
+}
+.chunk.done .chunk-mark {
+  background:#111;
+  color:#fff
+}
+.chunk-edit {
+  flex:none;
+  min-height:44px;
+  font-size:13px
+}
+.chunk-edit-actions {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  margin-top:6px
+}
+.compact-btn {
+  min-height:44px;
+  padding:0 18px
+}
+.welcome-task {
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+  width:100%;
+  min-height:52px;
+  justify-content:center;
+  margin:0 0 8px;
+  padding:12px 16px;
+  border:1px solid #E4E4DF;
+  border-radius:14px;
+  background:#fff;
+  text-align:left;
+  font-size:16px;
+  color:#111
+}
+.welcome-task.left-off {
+  border-color:#2F5BEA
+}
+.welcome-task small {
+  font-size:14px;
+  line-height:1.4;
+  color:#5F5F59
+}
+.welcome-top {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  justify-content:space-between
+}
+.new-task-row {
+  display:flex;
+  gap:8px;
+  align-items:flex-start
+}
+.new-task-row .first-input {
+  flex:1;
+  margin:0;
+  min-width:0
+}
+.new-task-row .primary {
+  min-height:52px
+}
+.new-task-row .primary:disabled {
+  opacity:.5
+}
+
+.step-screen .timer-card {
+  margin:16px 0 10px;
+  padding:18px
+}
+.step-screen .timer-face {
+  font-size:46px
+}
+.chunk-list+.size-box,.done-button+.text-link+h3 {
+  margin-top:20px
+}
+.chunk {
+  padding:8px 12px
+}
+.chunk b {
+  font-size:14px;
+  line-height:1.35
+}
