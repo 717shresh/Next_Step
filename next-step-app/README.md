@@ -81,7 +81,7 @@ Free-tier notes: Google may use free-tier Gemini prompts to improve its products
 - `ALLOWED_ORIGINS` — extra sites allowed to call the API from a browser (default `https://717shresh.github.io`). The deployment's own domain is always allowed; requests from anywhere else get HTTP 403.
 - `GET /api/next-step-ai` returns `{"ai": true|false}` so the app can show whether AI is connected. It never reveals the key.
 
-The GitHub Pages build sets `VITE_API_BASE` to the Vercel URL (see `.github/workflows/deploy.yml`, or override it with the `NEXT_STEP_API_BASE` repository variable), so the Pages site uses the same AI.
+Deploy to Vercel so the app and the AI endpoint share one domain. If you host the frontend somewhere else (for example GitHub Pages, which needs a public repo on a free account), build it with `VITE_API_BASE` set to your Vercel URL and add that site to `ALLOWED_ORIGINS`.
 
 ### Updates and caching
 
