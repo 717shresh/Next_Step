@@ -69,6 +69,19 @@ The static production bundle is written to `dist/`. The Vercel function is deplo
    - `OPENAI_MODEL` — optional; defaults to `gpt-4o-mini`
 5. Deploy.
 
+### AI safety settings (optional)
+
+- `RATE_LIMIT_PER_MINUTE` / `RATE_LIMIT_PER_DAY` — per-IP limits on the AI endpoint (defaults 20 / 300). They are kept in memory per serverless instance, so they stop casual abuse but are not a hard global cap; set a spending limit in your OpenAI account as well.
+- `ALLOWED_ORIGINS` — extra sites allowed to call the API from a browser (default `https://717shresh.github.io`). The deployment's own domain is always allowed; requests from anywhere else get HTTP 403.
+- `OPENAI_BASE_URL` — any OpenAI-compatible API (defaults to OpenAI).
+- `GET /api/next-step-ai` returns `{"ai": true|false}` so the app can show whether AI is connected. It never reveals the key.
+
+The GitHub Pages build sets `VITE_API_BASE` to the Vercel URL (see `.github/workflows/deploy.yml`, or override it with the `NEXT_STEP_API_BASE` repository variable), so the Pages site uses the same AI.
+
+### Updates and caching
+
+Built files have content hashes in their names and the service worker fetches pages from the network first, so a new deploy reaches users on their next visit without a hard refresh.
+
 No database, storage bucket, or other infrastructure is needed. Vercel automatically deploys later commits pushed to the connected production branch. The PWA service worker registers only on a top-level Vercel **production** deployment, not in local preview, Vercel preview deployments, or an iframe.
 
 ## Included functionality

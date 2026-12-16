@@ -21,20 +21,11 @@ export default defineConfig({
     port: 5173,
   },
 
+  // Vite's default output adds a content hash to every file name
+  // (e.g. assets/index-3f9a1c.js), so a new deploy always gets new URLs
+  // and browsers/service workers can never serve a stale bundle.
   build: {
     outDir: 'dist',
     emptyOutDir: true,
-
-    rollupOptions: {
-      output: {
-        entryFileNames: 'assets/app.js',
-        chunkFileNames: 'assets/[name].js',
-
-        assetFileNames: (assetInfo) =>
-          assetInfo.name?.endsWith('.css')
-            ? 'assets/app.css'
-            : 'assets/[name][extname]',
-      },
-    },
   },
 });

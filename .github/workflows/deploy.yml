@@ -40,6 +40,8 @@ jobs:
         run: npm run build
         env:
           GITHUB_PAGES: 'true'
+          # GitHub Pages can't run the /api function, so the Pages build calls the Vercel API.
+          VITE_API_BASE: ${{ vars.NEXT_STEP_API_BASE || 'https://next-step-eight-rust.vercel.app' }}
 
       - name: Upload build
         uses: actions/upload-pages-artifact@v3

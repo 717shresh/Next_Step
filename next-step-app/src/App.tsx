@@ -92,8 +92,11 @@ type State = {
     bannerDismissed: string[];
     lastWelcomeDay: string;
     patternsHidden: boolean;
+    modeChosen?: boolean;
 };
 const DAY = 86400000, STORE = 'next-step-complete-v3';
+const API_URL = `${(import.meta.env.VITE_API_BASE || '').replace(/\/$/, '')}/api/next-step-ai`;
+const wordCount = (x: string) => x.trim().split(/\s+/).length;
 const logoUrl = `${import.meta.env.BASE_URL}next-step-logo.webp`;
 const headerLogoUrl = `${import.meta.env.BASE_URL}next-step-logo-header.webp`;
 const labels = ['Tiny', 'Small', 'Medium', 'Large'];
@@ -123,13 +126,13 @@ const seedTasks = (): Task[] => {
         makeTask('colour', 'Learn colour grading (saved tutorial)', [{ text: 'Watch the first 5 minutes and note one thing', minutes: 2 }, { text: 'Try one technique on one clip', minutes: 10 }, { text: 'Work through a full lesson', minutes: 25 }, { text: 'Grade a short project', minutes: 45 }], n - 6 * DAY, { resources: [{ id: 'r4', label: 'Saved colour grading tutorial', type: 'note', position: 'Start at the first 5 minutes', text: 'Saved tutorial reference.' }], saved: true })
     ];
 };
-const initial = (): State => ({ tasks: seedTasks(), events: [], virtualOffset: 0, energy: 'Medium', minutes: 25, buddyName: 'Riya', nudges: [true, true, true], sharedResources: [true, false], tab: 'Today', mode: 'Rule-based', participant: '', sessionId: `NS-${Math.random().toString(36).slice(2, 8).toUpperCase()}`, bannerDismissed: [], lastWelcomeDay: '', patternsHidden: false, });
+const initial = (): State => ({ tasks: seedTasks(), events: [], virtualOffset: 0, energy: 'Medium', minutes: 25, buddyName: 'Riya', nudges: [true, true, true], sharedResources: [true, false], tab: 'Today', mode: 'AI-assisted', participant: '', sessionId: `NS-${Math.random().toString(36).slice(2, 8).toUpperCase()}`, bannerDismissed: [], lastWelcomeDay: '', patternsHidden: false, });
 const readState = (): State => {
     try {
         const raw = localStorage.getItem(STORE);
         if (raw) {
             const v = JSON.parse(raw);
-            return { ...initial(), ...v, tasks: Array.isArray(v.tasks) ? v.tasks : seedTasks(), events: Array.isArray(v.events) ? v.events : [] };
+            return { ...initial(), ...v, mode: v.modeChosen ? v.mode : 'AI-assisted', tasks: Array.isArray(v.tasks) ? v.tasks : seedTasks(), events: Array.isArray(v.events) ? v.events : [] };
         }
     }
     catch { }
@@ -237,6 +240,16 @@ export default function App() {
     const hold = useRef<number | undefined>(undefined);
     const aiTimes = useRef<number[]>([]);
     const aiCache = useRef<Map<string, any>>(new Map());
+    const [aiStatus, setAiStatus] = useState<'checking' | 'ready' | 'unavailable'>('checking');
+    const [chunksLoading, setChunksLoading] = useState(false);
+    const [generating, setGenerating] = useState<string[]>([]);
+    useEffect(() => {
+        let cancelled = false;
+        const ctl = new AbortController();
+        const t = window.setTimeout(() => ctl.abort(), 5000);
+        fetch(API_URL, { method: 'GET', signal: ctl.signal }).then(r => r.ok ? r.json() : { ai: false }).then(d => { if (!cancelled) setAiStatus(d?.ai ? 'ready' : 'unavailable'); }).catch(() => { if (!cancelled) setAiStatus('unavailable'); }).finally(() => clearTimeout(t));
+        return () => { cancelled = true; ctl.abort(); };
+    }, []);
     useEffect(() => {
         if (!firstRun)
             localStorage.setItem(STORE, JSON.stringify(state));
@@ -286,6 +299,8 @@ export default function App() {
             throw new Error('Rule-based mode');
         if (!navigator.onLine)
             throw new Error('Offline');
+        if (aiStatus === 'unavailable')
+            throw new Error('AI is not available on this server');
         const time = Date.now();
         aiTimes.current = aiTimes.current.filter(t => time - t < 60000);
         if (aiTimes.current.length >= 10)
@@ -300,7 +315,7 @@ export default function App() {
             let res: Response | undefined;
             for (let attempt = 0; attempt < 2; attempt++) {
                 try {
-                    res = await fetch('/api/next-step-ai', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, payload }), signal: controller.signal });
+                    res = await fetch(API_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, payload }), signal: controller.signal });
                     if (res.ok)
                         break;
                 }
@@ -336,17 +351,45 @@ export default function App() {
             return fallback();
         }
     };
-    const upgradeChunks = async (task: Task, plan: Chunk[]) => {
-        if (state.mode !== 'AI-assisted')
+    const validateLadder = (v: any): LadderItem[] => {
+        const parsed = stepResponse.safeParse(v);
+        if (!parsed.success)
+            throw new Error('Step validation failed');
+        const ordered = [...parsed.data.steps].sort((a, b) => a.minutes - b.minutes);
+        if (ordered.some((x, i) => x.minutes !== mins[i] || wordCount(x.text) < 5 || wordCount(x.text) > 16) || new Set(ordered.map(x => x.text.toLowerCase())).size !== 4)
+            throw new Error('Step ladder did not pass validation');
+        return ordered.map((x, i) => ({ text: x.text, minutes: mins[i], ai: true }));
+    };
+    // Write task-specific steps once, when the task is created, and save them on the task.
+    const generateLadder = async (task: Pick<Task, 'title' | 'project' | 'why' | 'barrier' | 'dueDate'>, fallback: LadderItem[]) =>
+        callWithFallback<LadderItem[]>('decompose', 'decompose', { title: task.title, project: task.project, why: task.why, barrier: task.barrier, dueDate: task.dueDate, energy: state.energy, time: state.minutes }, () => fallback, validateLadder);
+    const fillLaddersInBackground = async (tasks: Task[]) => {
+        if (state.mode !== 'AI-assisted' || aiStatus === 'unavailable')
             return;
+        setGenerating(g => [...g, ...tasks.map(t => t.id)]);
+        await Promise.all(tasks.map(async t => {
+            const ladder = await generateLadder(t, t.ladder);
+            if (ladder !== t.ladder && ladder.some(x => x.ai))
+                updateTask(t.id, x => x.completed.length ? x : { ...x, ladder });
+            setGenerating(g => g.filter(id => id !== t.id));
+        }));
+    };
+    const upgradeChunks = async (task: Task, plan: Chunk[]) => {
+        if (state.mode !== 'AI-assisted' || aiStatus === 'unavailable')
+            return;
+        if (task.ladder.slice(1).every(x => x.ai) && plan.length <= 5)
+            return;
+        setChunksLoading(true);
         const out = await callWithFallback<string[] | null>('chunks', 'chunks', { title: task.title, project: task.project, why: task.why, barrier: task.barrier, energy: state.energy, time: plan.reduce((a, c) => a + c.minutes, 0), chunks: plan.map(c => ({ name: c.name, minutes: c.minutes })) }, () => null, v => {
             const parsed = chunkResponse.safeParse(v);
             if (!parsed.success || parsed.data.chunks.length !== plan.length)
                 throw new Error('Invalid chunk plan');
             return parsed.data.chunks.map(c => c.text);
         });
+        if (planCtx.current.id === task.id)
+            setChunksLoading(false);
         if (out && planCtx.current.id === task.id)
-            setChunks(cur => cur.length === out.length ? cur.map((c, i) => ({ ...c, text: out[i], ai: true })) : cur);
+            setChunks(cur => cur.length === out.length ? cur.map((c, i) => c.ai === false ? c : ({ ...c, text: out[i], ai: true })) : cur);
     };
     const startTask = (task: Task, index: number, reason = '') => {
         const resumed = task.status === 'parked' && !!task.parked;
@@ -363,6 +406,7 @@ export default function App() {
         planCtx.current = { id: task.id, note: resumeNote, where: resumeWhere };
         const plan = buildChunks(task, planMinutes, state.energy, resumeNote, resumeWhere);
         setChunks(plan);
+        setChunksLoading(false);
         setChunkIdx(0);
         setEditingChunk(-1);
         setTimer(plan[0].minutes * 60);
@@ -459,16 +503,7 @@ export default function App() {
         setAiNote('');
         let ladder = ladderDraft;
         if (!ladderTouched) {
-            const fallback = () => ladderDraft;
-            ladder = await callWithFallback('decompose', 'decompose', { title: newTask.title, project: newTask.project, why: newTask.why, barrier: newTask.barrier, energy: state.energy, time: state.minutes }, fallback, v => {
-                const parsed = stepResponse.safeParse(v);
-                if (!parsed.success)
-                    throw new Error('Step validation failed');
-                const ordered = [...parsed.data.steps].sort((a, b) => a.minutes - b.minutes);
-                if (ordered.some((x, i) => x.minutes !== mins[i] || x.text.trim().split(/\s+/).length < 5 || x.text.trim().split(/\s+/).length > 16) || new Set(ordered.map(x => x.text.toLowerCase())).size !== 4)
-                    throw new Error('Step ladder did not pass validation');
-                return ordered.map((x, i) => ({ text: x.text, minutes: mins[i], ai: true }));
-            });
+            ladder = await generateLadder(newTask, ladderDraft);
         }
         let resourceText = newTask.resourceType === 'link' ? '' : newTask.resourceValue;
         let resourceReadable = newTask.resourceType !== 'link' && resourceText.trim().length > 30;
@@ -848,6 +883,7 @@ export default function App() {
         const tasks = titles.map((title, i) => makeTask(safeId(), title, defaultLadder(title, ''), t0 + i));
         setState(s => ({ ...s, tasks, events: [...s.events, ...taskCreatedEvents(s, tasks)] }));
         setFirstRun(false);
+        fillLaddersInBackground(tasks);
     };
     const startWithSamples = () => {
         const tasks = seedTasks();
@@ -891,11 +927,11 @@ export default function App() {
                 log('timer_started', active.id);
         }} disabled={timer === 0}>{timerOn ? <Pause size={17}/> : <Play size={17}/>} {timerOn ? 'Pause' : 'Start timer'}</button>{!timerOn && <button className="secondary" onClick={() => { setTimer(curChunk.minutes * 60); setTimerOn(false); }}>Reset</button>}</div></div>
  <button className={`${timer === 0 ? 'primary' : 'secondary'} full done-button`} onClick={completeChunk}><Check size={17}/> {chunkIdx < chunks.length - 1 ? 'Done with this chunk' : 'Finish: save where I stopped'}</button>{chunkIdx === chunks.length - 1 && <button className="text-link full" onClick={markFinished}>This task is finished</button>}
- <h3>Your chunks</h3><ol className="chunk-list">{chunks.map((c, i) => <li key={i} className={`chunk ${i < chunkIdx ? 'done' : i === chunkIdx ? 'now' : ''}`}><span className="chunk-mark">{i < chunkIdx ? '✓' : i + 1}</span><div className="grow">{editingChunk === i ? <><textarea rows={2} value={chunkDraft} onChange={e => setChunkDraft(e.target.value)} aria-label="Edit this chunk"/><div className="chunk-edit-actions"><button className="primary compact-btn" onClick={saveChunkEdit}>Save</button><button className="text-link" onClick={() => setEditingChunk(-1)}>Cancel</button></div></> : <b>{c.text}</b>}<small>{c.name} · {c.minutes} min{c.ai ? ' · written by AI' : ''}</small></div>{i >= chunkIdx && editingChunk !== i && <button className="text-link chunk-edit" onClick={() => { setEditingChunk(i); setChunkDraft(c.text); }} aria-label={`Edit chunk ${i + 1}`}>Edit</button>}</li>)}</ol>
+ <div className="section-row"><h3>Your chunks</h3>{chunksLoading && <small className="ai-status">Writing steps for this task…</small>}</div><ol className="chunk-list">{chunks.map((c, i) => <li key={i} className={`chunk ${i < chunkIdx ? 'done' : i === chunkIdx ? 'now' : ''}`}><span className="chunk-mark">{i < chunkIdx ? '✓' : i + 1}</span><div className="grow">{editingChunk === i ? <><textarea rows={2} value={chunkDraft} onChange={e => setChunkDraft(e.target.value)} aria-label="Edit this chunk"/><div className="chunk-edit-actions"><button className="primary compact-btn" onClick={saveChunkEdit}>Save</button><button className="text-link" onClick={() => setEditingChunk(-1)}>Cancel</button></div></> : <b>{c.text}</b>}<small>{c.name} · {c.minutes} min{c.ai ? ' · written by AI' : ''}</small></div>{i >= chunkIdx && editingChunk !== i && <button className="text-link chunk-edit" onClick={() => { setEditingChunk(i); setChunkDraft(c.text); }} aria-label={`Edit chunk ${i + 1}`}>Edit</button>}</li>)}</ol>
  <h3>Resources</h3>{active.resources.length ? active.resources.map(r => <div className="resource-row" key={r.id}><FileText /><div className="grow"><b>{r.label}</b><small>{r.position || r.type}</small></div><button className="secondary compact" onClick={() => openResource(r)}>{r.type === 'link' ? 'Open' : 'Resume'}</button></div>) : <p className="muted">No resources attached yet.</p>}<button className="text-link" onClick={() => { setResourceName(''); setResourceValue(''); setResourceKind('note'); setShowResourceAdd(true); }}><Plus size={15}/> Add a resource</button>{curChunk.ai && <div className="ai-feedback"><span>Were these chunks helpful?</span><button onClick={() => { log('feedback_helpful', active.id, 'Helpful'); notify('Thanks for the feedback.'); }}><ThumbsUp size={16}/></button><button onClick={() => { log('feedback_helpful', active.id, 'Not helpful'); notify('Thanks. We’ll use this to improve the chunks.'); }}><ThumbsDown size={16}/></button></div>}</>;
     const buddyView = <><p className="eyebrow">YOUR SUPPORT, ON YOUR TERMS</p><h1>Study buddy</h1><div className="buddy-row"><div className="avatar">{state.buddyName.slice(0, 1).toUpperCase()}</div><div className="grow"><b>{state.buddyName}</b><small>Sees only your next step</small></div><button className="secondary compact" onClick={() => { setBuddyDraft(state.buddyName); setEditingBuddyOpen(true); }}>Change</button></div><div className="dashed-panel"><div className="eyebrow">WHAT {state.buddyName.toUpperCase()} SEES</div><b>Next step: {suggested?.ladder[suggestedIndex]?.text || 'A small step when you are ready.'}</b><p className="muted">{suggested?.dueDate ? `Due ${new Date(suggested.dueDate).toLocaleDateString()}` : 'Only the next step is visible.'} · untouched for {suggested ? age(suggested.lastActiveAt, state) : 0} days</p></div><h3>Nudges</h3>{['Early nudges at 25%, 50% and 75% of the way to a deadline', `Gentle ping to ${state.buddyName} if a step sits untouched for 2 days`, 'Follow-up 3 days after I save something'].map((x, i) => <label className="check-row" key={x}><input type="checkbox" checked={state.nudges[i]} onChange={e => setState(s => ({ ...s, nudges: s.nudges.map((v, j) => j === i ? e.target.checked : v) }))}/><span>{x}</span></label>)}<h3>Shared reading list</h3>{['Smith 2019 · abstract', 'Note-taking tutorial · first 5 minutes', ...state.tasks.flatMap(t => t.resources.map(r => r.label)).slice(0, 5)].map((x, i) => <label className="check-row" key={`${x}-${i}`}><input type="checkbox" checked={state.sharedResources[i] ?? false} onChange={e => setState(s => ({ ...s, sharedResources: Array.from({ length: Math.max(s.sharedResources.length, i + 1) }, (_, j) => j === i ? e.target.checked : (s.sharedResources[j] ?? false)) }))}/><span>{x}</span></label>)}<p className="fine">Mock only. Nothing is sent to another person.</p></>;
     const reviewView = <><p className="eyebrow">THIS WEEK</p><h1>Weekly review</h1><h3>What moved</h3>{state.events.filter(e => e.event_type === 'step_confirmed' && vnow - new Date(e.time_virtual).getTime() <= 7 * DAY).slice(-8).reverse().map((e, i) => <div className="review-line" key={`${e.time_real}-${i}`}><Check size={16}/><div><b>{e.details}</b><small>{state.tasks.find(t => t.id === e.task_id)?.title || 'Task'}</small></div></div>)}{!state.events.some(e => e.event_type === 'step_confirmed' && vnow - new Date(e.time_virtual).getTime() <= 7 * DAY) && <p className="muted">Your completed steps will appear here.</p>}<h3>What is stuck</h3>{state.tasks.filter(t => t.status !== 'done for now' && age(t.lastActiveAt, state) >= 4).slice(0, 2).map(t => <div className="stuck-card" key={t.id}><div><b>{t.title}</b><small>Untouched for {age(t.lastActiveAt, state)} days</small></div><button className="secondary compact" onClick={() => { const idx = activeStepFor(t, t.currentSize); const next = Math.max(0, idx - 1) as Size; updateTask(t.id, x => ({ ...x, currentSize: next, ladder: x.ladder.map((st, i) => i === idx ? { ...st, minutes: mins[next], text: `Take a smaller first action for: ${x.title}` } : st) })); notify('Made the next step smaller.'); }}>Make it smaller</button></div>)}<h3>Saved vs used</h3><div className="bar-track"><div style={{ width: `${state.tasks.reduce((n, t) => n + t.resources.filter(r => r.used).length, 0) / Math.max(1, state.tasks.reduce((n, t) => n + t.resources.length, 0)) * 100}%` }}/></div><p className="muted">{state.tasks.reduce((n, t) => n + t.resources.filter(r => r.used).length, 0)} of {state.tasks.reduce((n, t) => n + t.resources.length, 0)} saved items used. Pick one for next week.</p><div className="dashed-panel">Active on {new Set(state.events.filter(e => (e.event_type === 'step_started' || e.event_type === 'resume' || e.event_type === 'step_confirmed') && vnow - new Date(e.time_virtual).getTime() <= 7 * DAY).map(e => dateKey(new Date(e.time_virtual).getTime()))).size} of 7 days. Days away pause your streak and never reset it. No scores, just a picture of the week.</div><button className="primary full" onClick={() => { setCarryId(state.tasks.find(t => t.status !== 'done for now')?.id || ''); setShowPlan(true); }}>Plan a light next week</button>{!state.patternsHidden && <section className="patterns-card"><div className="section-row"><h3>Patterns</h3><button className="text-link" onClick={() => setState(s => ({ ...s, patternsHidden: true }))}>Hide</button></div>{patterns.count < 5 ? <p className="muted">Not enough data yet.</p> : <><p>{insightText || `Based on ${patterns.count} sessions. Your recorded steps and barriers will appear here.`}</p><button className="secondary compact" disabled={patternBusy} onClick={generatePatterns}>{patternBusy ? 'Thinking…' : 'Summarise patterns'}</button><small>Based on {patterns.count} sessions.</small></>}</section>}</>;
-    const settingsView = <><p className="eyebrow">PREFERENCES</p><h1>Settings</h1><div className="settings-card"><h3>Start over</h3><p className="muted">Clears your tasks from this browser and returns to the first screen. There is no account to manage.</p><button className="secondary" onClick={startOver}>Reset everything</button></div><div className="settings-card"><h3>Install app</h3><p className="muted">Add Next Step to your device for a focused, app-like experience.</p><button className="secondary" onClick={install}>Install app</button><small>iPhone: Share, then Add to Home Screen.</small></div><p className="fine">Task history stays in this browser’s local storage. No account is required.</p></>;
+    const settingsView = <><p className="eyebrow">PREFERENCES</p><h1>Settings</h1><div className="settings-card"><h3>AI step writing</h3><p className="muted">When on, Next Step writes steps that fit each task instead of generic templates. Task titles and notes are sent to the AI provider. Avoid sensitive details.</p><div className="segmented"><button className={state.mode === 'AI-assisted' ? 'active' : ''} onClick={() => setState(s => ({ ...s, mode: 'AI-assisted', modeChosen: true }))}>On</button><button className={state.mode === 'Rule-based' ? 'active' : ''} onClick={() => setState(s => ({ ...s, mode: 'Rule-based', modeChosen: true }))}>Off</button></div><small className="ai-status">{state.mode === 'Rule-based' ? 'Off: using simple built-in steps.' : aiStatus === 'checking' ? 'Checking the AI service…' : aiStatus === 'ready' ? 'AI is connected.' : 'AI isn’t available right now, so simple built-in steps are used.'}</small>{state.mode === 'AI-assisted' && aiStatus === 'ready' && state.tasks.some(t => !t.ladder.some(x => x.ai) && !t.completed.length) && <button className="secondary" disabled={generating.length > 0} onClick={() => fillLaddersInBackground(state.tasks.filter(t => !t.ladder.some(x => x.ai) && !t.completed.length))}>{generating.length ? 'Writing steps…' : 'Rewrite steps for my tasks with AI'}</button>}</div><div className="settings-card"><h3>Start over</h3><p className="muted">Clears your tasks from this browser and returns to the first screen. There is no account to manage.</p><button className="secondary" onClick={startOver}>Reset everything</button></div><div className="settings-card"><h3>Install app</h3><p className="muted">Add Next Step to your device for a focused, app-like experience.</p><button className="secondary" onClick={install}>Install app</button><small>iPhone: Share, then Add to Home Screen.</small></div><p className="fine">Task history stays in this browser’s local storage. No account is required.</p></>;
     return <main className="app-shell">{screen === 'home' && topBar}<div className={`app-content ${screen === 'step' ? 'step-screen' : ''}`}>
  {firstRun && screen === 'home' ? <section className="first-run"><img src={logoUrl} alt="Next Step"/><h1>What are your top three big tasks?</h1><p>The ones you keep putting off. When you are ready, we will split one into small chunks. No account needed.</p>{[0, 1, 2].map(i => <input key={i} className="first-input" value={firstTasks[i]} onChange={e => setFirstTasks(v => v.map((x, j) => j === i ? e.target.value : x))} placeholder={['e.g. Finish the literature review', 'e.g. Study for the entrance exam', 'e.g. Reply to the client'][i]} aria-label={`Big task ${i + 1}`}/>)}<button className="primary full" disabled={!firstTasks.some(x => x.trim())} onClick={startWithTasks}>Start with these</button><button className="text-link" onClick={startWithSamples}>Or try it with sample tasks</button></section> : screen === 'step' ? planView : state.tab === 'Today' ? todayView : state.tab === 'Buddy' ? buddyView : state.tab === 'Review' ? reviewView : settingsView}
  </div>
@@ -913,12 +949,7 @@ export default function App() {
                         setLadderDraft(defaultLadder(newTask.title || 'your task', x));
                 }}>{x}</button>)}</div><div className="section-row"><h3>Your four step sizes</h3><button className="text-link" onClick={async () => {
                 setBusy(true);
-                const d = await callWithFallback('decompose', 'decompose', { title: newTask.title, why: newTask.why, barrier: newTask.barrier, energy: state.energy, time: state.minutes }, () => defaultLadder(newTask.title, newTask.barrier), v => {
-                    const p = stepResponse.safeParse(v);
-                    if (!p.success)
-                        throw new Error('Invalid ladder');
-                    return p.data.steps.map((x, i) => ({ text: x.text, minutes: mins[i] }));
-                });
+                const d = await generateLadder(newTask, defaultLadder(newTask.title, newTask.barrier));
                 setLadderDraft(d);
                 setLadderTouched(true);
                 setBusy(false);
@@ -987,7 +1018,7 @@ export default function App() {
             };
             return <div className="welcome-screen"><div className="welcome-inner"><div className="eyebrow">NEXT STEP</div><h1>Welcome back</h1><p className="subhead">It has been {days} days. Nothing is overdue.</p><h3>Pick up a task</h3><button className="welcome-task left-off" onClick={() => pick(t)}><span className="welcome-top"><b>{t.title}</b><span className="up-tag">LEFT OFF HERE</span></span><small>You wrote: “{t.parked.note}”</small>{(t.parked.reopenAt || t.resources[0]) && <small>{t.parked.reopenAt || `${t.resources[0].label} · ${t.resources[0].position || 'Saved resource'}`}</small>}</button>{others.map(x => <button className="welcome-task" key={x.id} onClick={() => pick(x)}><b>{x.title}</b></button>)}<p className="fine">After a break we start small, with a shorter first chunk.</p><h3>Or start something new</h3><div className="new-task-row"><input className="first-input" value={welcomeNew} onChange={e => setWelcomeNew(e.target.value)} placeholder="What do you want to work on?" aria-label="New task name"/><button className="primary" disabled={!welcomeNew.trim()} onClick={startNew}>Start</button></div><button className="text-link" onClick={() => setShowWelcome(false)}>Not now, go to Today</button></div></div>;
         })()}
- {showTest && modal('Research Test Panel', <><p className="muted">Private research controls. Long-press the logo for one second to open this panel.</p><div className="test-controls"><button className="secondary" onClick={() => setState(s => ({ ...s, virtualOffset: s.virtualOffset + 1 }))}>+1 day</button><button className="secondary" onClick={() => setState(s => ({ ...s, virtualOffset: s.virtualOffset + 3 }))}>+3 days</button><button className="secondary" onClick={() => setState(s => ({ ...s, virtualOffset: s.virtualOffset + 7 }))}>+7 days</button><button className="secondary" onClick={() => setState(s => ({ ...s, virtualOffset: 0, lastWelcomeDay: '' }))}><RotateCcw size={15}/> Reset time</button></div><p className="fine">Virtual date: {new Date(vnow).toLocaleString()}</p><label>Participant code</label><input value={state.participant} onChange={e => setState(s => ({ ...s, participant: e.target.value }))} placeholder="e.g. P01"/><label>Session ID</label><div className="inline-field"><input value={state.sessionId} onChange={e => setState(s => ({ ...s, sessionId: e.target.value }))}/><button className="secondary compact" onClick={() => setState(s => ({ ...s, sessionId: `NS-${safeId().toUpperCase()}` }))}>New</button></div><label>Mode</label><div className="segmented"><button className={state.mode === 'AI-assisted' ? 'active' : ''} onClick={() => setState(s => ({ ...s, mode: 'AI-assisted' }))}>AI-assisted</button><button className={state.mode === 'Rule-based' ? 'active' : ''} onClick={() => setState(s => ({ ...s, mode: 'Rule-based' }))}>Rule-based</button></div><div className="test-controls"><button className="secondary" onClick={loadSamples}>Load sample tasks</button><button className="secondary" onClick={clearAllData}><Trash2 size={15}/> Clear all data</button></div><div className="section-row"><h3>Event log ({state.events.length})</h3><div className="inline-actions"><button className="secondary compact" onClick={copyEvents}><Copy size={14}/> Copy CSV</button><button className="secondary compact" onClick={exportEvents}><Download size={14}/> Download CSV</button></div></div><div className="event-table">{state.events.slice(-80).reverse().map((e, i) => <div className="event-entry" key={`${e.time_real}-${i}`}><b>{e.event_type}</b><small>{e.task_id || '—'} · {new Date(e.time_virtual).toLocaleString()} · {e.mode}</small><small>{e.details}</small>{e.latency_ms !== undefined && <small>{e.latency_ms}ms · fallback: {String(!!e.fallback_used)}</small>}</div>)}</div><h3>Derived measures by mode</h3><div className="table-wrap"><table><thead><tr><th>Mode</th><th>Sessions</th><th>Starts</th><th>Avg initiation ms</th><th>Resumes</th><th>Avg parked→resume ms</th><th>Adjustments</th><th>Ignored nudges</th></tr></thead><tbody>{derived.map(d => <tr key={d.mode}><td>{d.mode}</td><td>{d.sessions}</td><td>{d.initiations}</td><td>{d.avgStart}</td><td>{d.resumes}</td><td>{d.avgResume}</td><td>{d.adjustments}</td><td>{d.ignored}</td></tr>)}</tbody></table></div><h3>Idea map</h3><ol className="idea-list"><li>Time-and-energy picker — Today</li><li>Too big / Too small and 2-minute starter — Today, Step</li><li>Welcome back card — Return flow</li><li>Gentle return — Welcome back</li><li>Remember where you stopped — Park it, Reopen</li><li>Saved resources linked to the step — Step view</li><li>Park it — Step view</li><li>Study buddy and early nudges — Buddy</li><li>Turn a saved tutorial into a first step — Resources</li></ol></>, () => setShowTest(false), 'large-sheet')}
+ {showTest && modal('Research Test Panel', <><p className="muted">Private research controls. Long-press the logo for one second to open this panel.</p><div className="test-controls"><button className="secondary" onClick={() => setState(s => ({ ...s, virtualOffset: s.virtualOffset + 1 }))}>+1 day</button><button className="secondary" onClick={() => setState(s => ({ ...s, virtualOffset: s.virtualOffset + 3 }))}>+3 days</button><button className="secondary" onClick={() => setState(s => ({ ...s, virtualOffset: s.virtualOffset + 7 }))}>+7 days</button><button className="secondary" onClick={() => setState(s => ({ ...s, virtualOffset: 0, lastWelcomeDay: '' }))}><RotateCcw size={15}/> Reset time</button></div><p className="fine">Virtual date: {new Date(vnow).toLocaleString()}</p><label>Participant code</label><input value={state.participant} onChange={e => setState(s => ({ ...s, participant: e.target.value }))} placeholder="e.g. P01"/><label>Session ID</label><div className="inline-field"><input value={state.sessionId} onChange={e => setState(s => ({ ...s, sessionId: e.target.value }))}/><button className="secondary compact" onClick={() => setState(s => ({ ...s, sessionId: `NS-${safeId().toUpperCase()}` }))}>New</button></div><label>Mode</label><div className="segmented"><button className={state.mode === 'AI-assisted' ? 'active' : ''} onClick={() => setState(s => ({ ...s, mode: 'AI-assisted', modeChosen: true }))}>AI-assisted</button><button className={state.mode === 'Rule-based' ? 'active' : ''} onClick={() => setState(s => ({ ...s, mode: 'Rule-based', modeChosen: true }))}>Rule-based</button></div><div className="test-controls"><button className="secondary" onClick={loadSamples}>Load sample tasks</button><button className="secondary" onClick={clearAllData}><Trash2 size={15}/> Clear all data</button></div><div className="section-row"><h3>Event log ({state.events.length})</h3><div className="inline-actions"><button className="secondary compact" onClick={copyEvents}><Copy size={14}/> Copy CSV</button><button className="secondary compact" onClick={exportEvents}><Download size={14}/> Download CSV</button></div></div><div className="event-table">{state.events.slice(-80).reverse().map((e, i) => <div className="event-entry" key={`${e.time_real}-${i}`}><b>{e.event_type}</b><small>{e.task_id || '—'} · {new Date(e.time_virtual).toLocaleString()} · {e.mode}</small><small>{e.details}</small>{e.latency_ms !== undefined && <small>{e.latency_ms}ms · fallback: {String(!!e.fallback_used)}</small>}</div>)}</div><h3>Derived measures by mode</h3><div className="table-wrap"><table><thead><tr><th>Mode</th><th>Sessions</th><th>Starts</th><th>Avg initiation ms</th><th>Resumes</th><th>Avg parked→resume ms</th><th>Adjustments</th><th>Ignored nudges</th></tr></thead><tbody>{derived.map(d => <tr key={d.mode}><td>{d.mode}</td><td>{d.sessions}</td><td>{d.initiations}</td><td>{d.avgStart}</td><td>{d.resumes}</td><td>{d.avgResume}</td><td>{d.adjustments}</td><td>{d.ignored}</td></tr>)}</tbody></table></div><h3>Idea map</h3><ol className="idea-list"><li>Time-and-energy picker — Today</li><li>Too big / Too small and 2-minute starter — Today, Step</li><li>Welcome back card — Return flow</li><li>Gentle return — Welcome back</li><li>Remember where you stopped — Park it, Reopen</li><li>Saved resources linked to the step — Step view</li><li>Park it — Step view</li><li>Study buddy and early nudges — Buddy</li><li>Turn a saved tutorial into a first step — Resources</li></ol></>, () => setShowTest(false), 'large-sheet')}
  {showPlan && modal('Plan a light next week', <><p className="muted">Choose one task to carry forward. Keep the plan light.</p><select value={carryId} onChange={e => setCarryId(e.target.value)}>{state.tasks.filter(t => t.status !== 'done for now').map(t => <option value={t.id} key={t.id}>{t.title}</option>)}</select><button className="primary full" onClick={() => {
                 const t = state.tasks.find(x => x.id === carryId);
                 if (t) {

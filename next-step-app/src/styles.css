@@ -1219,3 +1219,7 @@ th,td {
 .size-box .secondary:disabled {
   opacity:.5
 }
+
+/* AI status hints */
+.ai-status { display: block; margin-top: 8px; color: #6b6b6b; font-size: 13px; }
+.section-row .ai-status { margin-top: 0; }
