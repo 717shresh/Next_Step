@@ -161,6 +161,143 @@ const OutputSchemas: Record<string, any> = {
     insights_text: z.object({ text: z.string().min(5).max(500) }),
     chunks: z.object({ chunks: z.array(z.object({ text: z.string().min(5).max(150) })).min(3).max(9) })
 };
+// ---- Free AI providers, tried in order --------------------------------------
+// Every provider below speaks the OpenAI chat-completions format. Each model has its own
+// free quota, so listing several models multiplies the free capacity. If one is rate-limited,
+// down, slow, or returns something that fails validation, the next one is tried. If every one
+// fails, the app falls back to its built-in steps, so it always works.
+type Candidate = { provider: string; baseUrl: string; key: string; model: string; extra: Record<string, unknown> };
+const list = (v: string | undefined, d: string) => (v ?? d).split(',').map(x => x.trim()).filter(Boolean);
+function providerChain(): Candidate[] {
+    const out: Candidate[] = [];
+    const add = (provider: string, baseUrl: string, key: string | undefined, models: string[], extra: Record<string, unknown> = {}) => {
+        if (key)
+            for (const model of models)
+                out.push({ provider, baseUrl: baseUrl.replace(/\/$/, ''), key, model, extra });
+    };
+    // 1. Google Gemini free tier (key from https://aistudio.google.com/apikey, no card needed).
+    add('gemini', process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai', process.env.GEMINI_API_KEY, list(process.env.GEMINI_MODELS, 'gemini-3.1-flash-lite,gemini-3.5-flash-lite'), { reasoning_effort: 'low' });
+    // 2. Groq free tier (key from https://console.groq.com/keys, no card needed).
+    add('groq', process.env.GROQ_BASE_URL || 'https://api.groq.com/openai/v1', process.env.GROQ_API_KEY, list(process.env.GROQ_MODELS, 'openai/gpt-oss-20b,qwen/qwen3.8-27b'), { reasoning_effort: 'low' });
+    // 3. Any other OpenAI-compatible service (e.g. OpenRouter free models, or paid OpenAI).
+    add('openai', process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1', process.env.OPENAI_API_KEY, list(process.env.OPENAI_MODEL, 'gpt-4o-mini'));
+    return out;
+}
+// Skip a model for a while after it says "rate limited" or keeps failing, so later requests go
+// straight to one that works instead of waiting on it again.
+const coolUntil = new Map<string, number>();
+const coolDown = (c: Candidate, ms: number) => coolUntil.set(`${c.provider}:${c.model}`, Date.now() + ms);
+const isCooling = (c: Candidate) => (coolUntil.get(`${c.provider}:${c.model}`) || 0) > Date.now();
+// Identical requests within an hour reuse the earlier answer and use no quota.
+const answerCache = new Map<string, { at: number; out: any }>();
+const CACHE_MS = 3600000;
+const TOTAL_BUDGET_MS = 16000, PER_CALL_MS = 7000;
+const words = (x: string) => String(x).trim().split(/\s+/).length;
+function parseJson(text: string) {
+    try {
+        return JSON.parse(text);
+    }
+    catch {
+        const m = text.match(/\{[\s\S]*\}/);
+        if (!m)
+            throw new Error('No JSON in reply');
+        return JSON.parse(m[0]);
+    }
+}
+// Returns the cleaned output, or throws if it isn't good enough to show.
+function checkOutput(action: string, payload: any, raw: any) {
+    const output = OutputSchemas[action].safeParse(raw);
+    if (!output.success)
+        throw new Error('schema');
+    const out: any = output.data;
+    const bad = (cond: boolean) => { if (cond) throw new Error('rules'); };
+    if (action === 'decompose') {
+        out.steps = [...out.steps].sort((a: any, b: any) => a.minutes - b.minutes);
+        bad(out.steps.some((x: any, i: number) => x.minutes !== sizes[i] || words(x.text) < 5 || words(x.text) > 16) || new Set(out.steps.map((x: any) => x.text.toLowerCase())).size !== 4);
+    }
+    if (action === 'resize')
+        bad((payload.task.direction === 'smaller' && payload.task.targetMinutes >= payload.task.currentMinutes) || (payload.task.direction === 'larger' && payload.task.targetMinutes <= payload.task.currentMinutes) || out.step.minutes !== payload.task.targetMinutes || words(out.step.text) < 5 || words(out.step.text) > 16);
+    if (action === 'decide')
+        bad(!payload.tasks.some((t: any) => t.id === out.taskId) || out.minutes !== payload.preferredMinutes || out.minutes > payload.time || words(out.step) < 5 || words(out.step) > 16);
+    if (action === 'park_summary')
+        bad(out.resources.some((x: string) => !payload.resources.includes(x)));
+    if (action === 'welcome_back')
+        bad(out.minutes !== payload.maxMinutes || words(out.step) < 5 || words(out.step) > 16);
+    if (action === 'resource_steps') {
+        out.steps = out.steps.filter((x: any) => String(payload.sourceText).toLowerCase().includes(x.evidence.toLowerCase()));
+        bad(!out.steps.length);
+    }
+    if (action === 'insights_text')
+        bad(!out.text.includes(`Based on ${payload.sessions} sessions`));
+    if (action === 'chunks')
+        bad(out.chunks.length !== payload.chunks.length);
+    return out;
+}
+async function callModel(c: Candidate, action: string, payload: any, schema: any, mode: 'schema' | 'json', ms: number) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ms);
+    const userPrompt = promptFor(action, payload) + (mode === 'json' ? ` Reply with one JSON object only, no markdown, matching this JSON Schema: ${JSON.stringify(schema)}` : '');
+    const response_format = mode === 'schema'
+        ? { type: 'json_schema', json_schema: { name: `next_step_${action}`, strict: c.provider !== 'groq', schema } }
+        : { type: 'json_object' };
+    try {
+        const r = await fetch(`${c.baseUrl}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${c.key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: c.model, temperature: 0.2, ...c.extra, response_format, messages: [{ role: 'system', content: system }, { role: 'user', content: userPrompt }] }), signal: controller.signal });
+        if (!r.ok) {
+            const retryAfter = Number(r.headers.get('retry-after')) || 0;
+            return { ok: false as const, status: r.status, retryAfter };
+        }
+        const data: any = await r.json();
+        const content = data.choices?.[0]?.message?.content;
+        if (typeof content !== 'string' || !content.trim())
+            return { ok: false as const, status: 502, retryAfter: 0 };
+        return { ok: true as const, raw: parseJson(content) };
+    }
+    finally {
+        clearTimeout(timer);
+    }
+}
+async function runWithFallback(action: string, payload: any): Promise<{ ok: true; out: any; model: string } | { ok: false; status: number; error: string }> {
+    const schema = schemaForAction(action, payload);
+    const started = Date.now();
+    const chain = providerChain();
+    const ordered = [...chain.filter(c => !isCooling(c)), ...chain.filter(isCooling)];
+    let sawLimit = false;
+    for (const c of ordered) {
+        for (const mode of ['schema', 'json'] as const) {
+            const left = TOTAL_BUDGET_MS - (Date.now() - started);
+            if (left < 1500)
+                return { ok: false, status: 504, error: 'AI took too long. Using a simple step for now.' };
+            try {
+                const r = await callModel(c, action, payload, schema, mode, Math.min(PER_CALL_MS, left));
+                if (!r.ok) {
+                    if (r.status === 429) {
+                        sawLimit = true;
+                        coolDown(c, Math.max(60000, r.retryAfter * 1000));
+                        break; // next model
+                    }
+                    if (r.status === 400 && mode === 'schema')
+                        continue; // this model may not support JSON Schema; retry it in plain JSON mode
+                    if (r.status === 401 || r.status === 403 || r.status === 404)
+                        coolDown(c, 10 * 60000); // bad key or unknown model: skip it for 10 minutes
+                    else
+                        coolDown(c, 30000);
+                    break;
+                }
+                return { ok: true, out: checkOutput(action, payload, r.raw), model: `${c.provider}:${c.model}` };
+            }
+            catch (e) {
+                // Timeout, bad JSON or failed validation: try plain JSON mode once, then the next model.
+                if (e instanceof Error && e.name === 'AbortError') {
+                    coolDown(c, 30000);
+                    break;
+                }
+            }
+        }
+    }
+    return sawLimit
+        ? { ok: false, status: 429, error: 'The free AI quota is used up for now. Using a simple step.' }
+        : { ok: false, status: 502, error: 'AI service unavailable. Using a simple step for now.' };
+}
 export default async function handler(req: VercelRequest, res: VercelResponse) {
     const origin = String(req.headers.origin || '');
     const host = String(req.headers['x-forwarded-host'] || req.headers.host || '');
@@ -175,7 +312,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(204).end();
     // Status check used by the app to show whether AI is available. Never reveals the key.
     if (req.method === 'GET')
-        return res.status(200).json({ ai: !!process.env.OPENAI_API_KEY });
+        return res.status(200).json({ ai: providerChain().length > 0, providers: [...new Set(providerChain().map(c => c.provider))] });
     if (req.method !== 'POST') {
         res.setHeader('Allow', 'GET, POST, OPTIONS');
         return res.status(405).json({ error: 'Method not allowed' });
@@ -196,53 +333,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
         if (action === 'resource_steps' && (!payload.sourceText || String(payload.sourceText).trim().length < 30))
             return res.status(422).json({ error: 'I couldn’t read this. Paste the text or describe it.', readable: false });
-        const key = process.env.OPENAI_API_KEY;
-        if (!key && action === 'resource_steps')
-            return res.status(200).json({ steps: [], sourceText: payload.sourceText, readable: true });
-        if (!key)
+        if (!providerChain().length) {
+            if (action === 'resource_steps')
+                return res.status(200).json({ steps: [], sourceText: payload.sourceText, readable: true });
             return res.status(503).json({ error: 'AI is not configured. Using a simple step for now.' });
-        const model = process.env.OPENAI_MODEL || 'gpt-4o-mini';
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 5500);
-        let response: Response;
-        try {
-            response = await fetch(`${(process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '')}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model, temperature: 0.2, response_format: { type: 'json_schema', json_schema: { name: `next_step_${action}`, strict: true, schema: schemaForAction(action, payload) } }, messages: [{ role: 'system', content: system }, { role: 'user', content: promptFor(action, payload) }] }), signal: controller.signal });
         }
-        finally {
-            clearTimeout(timeout);
-        }
-        if (!response.ok) {
-            const err = await response.json().catch(() => ({}));
-            return res.status(502).json({ error: err.error?.message || 'AI service unavailable.' });
-        }
-        const data = await response.json();
-        const content = data.choices?.[0]?.message?.content;
-        if (typeof content !== 'string')
-            return res.status(502).json({ error: 'AI returned no content.' });
-        const rawOut = JSON.parse(content);
-        const output = OutputSchemas[action].safeParse(rawOut);
-        if (!output.success)
-            return res.status(422).json({ error: 'AI response did not pass validation.' });
-        const out: any = output.data;
-        if (action === 'decompose' && (out.steps.some((x: any, i: number) => x.minutes !== sizes[i] || x.text.trim().split(/\s+/).length < 5 || x.text.trim().split(/\s+/).length > 16) || new Set(out.steps.map((x: any) => x.text.toLowerCase())).size !== 4))
-            return res.status(422).json({ error: 'AI steps did not pass validation.' });
-        if (action === 'resize' && ((payload.task.direction === 'smaller' && payload.task.targetMinutes >= payload.task.currentMinutes) || (payload.task.direction === 'larger' && payload.task.targetMinutes <= payload.task.currentMinutes) || out.step.minutes !== payload.task.targetMinutes || out.step.text.trim().split(/\s+/).length < 5 || out.step.text.trim().split(/\s+/).length > 16))
-            return res.status(422).json({ error: 'AI step did not pass validation.' });
-        if (action === 'decide' && (!payload.tasks.some((t: any) => t.id === out.taskId) || out.minutes !== payload.preferredMinutes || out.minutes > payload.time || out.step.trim().split(/\s+/).length < 5 || out.step.trim().split(/\s+/).length > 16))
-            return res.status(422).json({ error: 'AI task choice did not pass validation.' });
-        if (action === 'park_summary' && out.resources.some((x: string) => !payload.resources.includes(x)))
-            return res.status(422).json({ error: 'AI summary did not pass validation.' });
-        if (action === 'welcome_back' && (out.minutes !== payload.maxMinutes || out.step.trim().split(/\s+/).length < 5 || out.step.trim().split(/\s+/).length > 16))
-            return res.status(422).json({ error: 'AI return step did not pass validation.' });
-        if (action === 'resource_steps') {
-            out.steps = out.steps.filter((x: any) => String(payload.sourceText).toLowerCase().includes(x.evidence.toLowerCase()));
-            if (!out.steps.length)
-                return res.status(422).json({ error: 'No source-grounded steps could be created.' });
-        }
-        if (action === 'insights_text' && !out.text.includes(`Based on ${payload.sessions} sessions`))
-            return res.status(422).json({ error: 'AI insight did not pass validation.' });
+        const cacheKey = JSON.stringify([action, payload]);
+        const cached = answerCache.get(cacheKey);
+        if (cached && Date.now() - cached.at < CACHE_MS)
+            return res.status(200).json(cached.out);
+        const result = await runWithFallback(action, payload);
+        if (!result.ok)
+            return res.status(result.status).json({ error: result.error });
+        const out = result.out;
         if (action === 'resource_steps')
             out.sourceText = payload.sourceText;
+        answerCache.set(cacheKey, { at: Date.now(), out });
+        if (answerCache.size > 500)
+            answerCache.delete(answerCache.keys().next().value as string);
+        res.setHeader('X-AI-Model', result.model);
         return res.status(200).json(out);
     }
     catch (error) {

@@ -10,7 +10,7 @@ A mobile-first prototype that helps people start, pause, and resume important ta
 - Tailwind CSS + custom responsive styles
 - Browser `localStorage` for tasks, settings, and research events
 - Optional Vercel Node serverless function at `api/next-step-ai.ts`
-- Optional OpenAI API integration (key stays server-side)
+- Optional AI via free Google Gemini / Groq tiers (keys stay server-side)
 - PWA manifest + service worker
 
 There is no login, database, third-party account system, or multi-user sync. Each browser/device has its own local data. Buddy sharing and nudges are prototype-only; no messages are sent to another person.
@@ -38,11 +38,11 @@ npx vercel dev
 Create a local `.env.local` file (do not commit it) with:
 
 ```env
-OPENAI_API_KEY=your_key_here
-OPENAI_MODEL=gpt-4o-mini
+GEMINI_API_KEY=your_free_gemini_key
+GROQ_API_KEY=your_free_groq_key
 ```
 
-The serverless function uses `OPENAI_API_KEY` only on the server. Never add the key to a `VITE_` variable or commit it to GitHub.
+The serverless function uses these keys only on the server. Never add the key to a `VITE_` variable or commit it to GitHub.
 
 ## Build locally
 
@@ -64,16 +64,21 @@ The static production bundle is written to `dist/`. The Vercel function is deplo
    - Install command: `npm install`
    - Build command: `npm run build`
    - Output directory: `dist`
-4. (Optional, for AI mode) In **Project → Settings → Environment Variables**, add:
-   - `OPENAI_API_KEY` — your private API key
-   - `OPENAI_MODEL` — optional; defaults to `gpt-4o-mini`
-5. Deploy.
+4. (For AI steps, free) In **Project → Settings → Environment Variables**, add one or both:
+   - `GEMINI_API_KEY` — free key from [Google AI Studio](https://aistudio.google.com/apikey) (no card)
+   - `GROQ_API_KEY` — free key from [Groq Console](https://console.groq.com/keys) (no card), used as backup
+5. Deploy (or redeploy after adding keys).
+
+### How the free AI works
+
+The API tries each configured model in order: Gemini `gemini-3.1-flash-lite`, then `gemini-3.5-flash-lite`, then Groq `openai/gpt-oss-20b` and `qwen/qwen3.8-27b`. Each has its own free quota. A model that is rate-limited, down, slow (over 7 s), or returns output that fails validation is skipped and the next one is tried; rate-limited models are skipped for a minute or more. Identical requests within an hour are served from a cache and use no quota. If every model fails, the app uses its built-in steps, so it keeps working.
+
+Free-tier notes: Google may use free-tier Gemini prompts to improve its products, and Groq's free plan allows about 10 requests a minute and 100 a day per model. Change the model lists with `GEMINI_MODELS` / `GROQ_MODELS` if Google or Groq rename models. `OPENAI_API_KEY` (with optional `OPENAI_BASE_URL`) still works as an extra provider.
 
 ### AI safety settings (optional)
 
 - `RATE_LIMIT_PER_MINUTE` / `RATE_LIMIT_PER_DAY` — per-IP limits on the AI endpoint (defaults 20 / 300). They are kept in memory per serverless instance, so they stop casual abuse but are not a hard global cap; set a spending limit in your OpenAI account as well.
 - `ALLOWED_ORIGINS` — extra sites allowed to call the API from a browser (default `https://717shresh.github.io`). The deployment's own domain is always allowed; requests from anywhere else get HTTP 403.
-- `OPENAI_BASE_URL` — any OpenAI-compatible API (defaults to OpenAI).
 - `GET /api/next-step-ai` returns `{"ai": true|false}` so the app can show whether AI is connected. It never reveals the key.
 
 The GitHub Pages build sets `VITE_API_BASE` to the Vercel URL (see `.github/workflows/deploy.yml`, or override it with the `NEXT_STEP_API_BASE` repository variable), so the Pages site uses the same AI.
