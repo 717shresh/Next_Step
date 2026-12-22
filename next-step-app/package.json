@@ -7,25 +7,30 @@
     "dev": "vite --host 0.0.0.0",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview --host 0.0.0.0",
-    "typecheck": "tsc -b --pretty && tsc -p tsconfig.api.json --pretty"
+    "typecheck": "tsc -b --pretty && tsc -p tsconfig.api.json --pretty",
+    "test": "vitest run"
   },
   "dependencies": {
+    "@vercel/node": "^3.2.29",
     "@vitejs/plugin-react": "^4.3.4",
     "lucide-react": "^0.468.0",
     "pdfjs-dist": "^4.10.38",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "react-router-dom": "^6.30.6",
     "zod": "^3.24.1",
-    "@vercel/node": "^3.2.29"
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "autoprefixer": "^10.4.20",
+    "jsdom": "^29.1.1",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",
     "typescript": "~5.6.2",
-    "vite": "^6.0.7"
+    "vite": "^6.0.7",
+    "vitest": "^3.2.7"
   }
 }
