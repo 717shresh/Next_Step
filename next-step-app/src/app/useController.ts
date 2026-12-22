@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import type { Size, Mode, Resource, LadderItem, Task, EventRow, State, Chunk, Session } from '../types';
+import type { Size, Mode, Resource, LadderItem, Task, EventRow, State, Chunk, Session, Profile } from '../types';
+import { defaultBarrier, defaultsFor, hasProfile, profileLine } from '../lib/profile';
 import { useAppStore } from '../store/appStore';
 import { STORE_V4, migrate } from '../store/state';
 import { MAX_PINNED, parseTaskList } from '../lib/tasks';
-import { completeStep, editStepText, formatClock, goToStep, isSessionDone, newSession, pauseTimer, remainingSec, replacePlan, resetTimer, splitStep, startTimer } from '../lib/session';
+import { completeStep, editStepText, formatClock, goToStep, isSessionDone, newSession, pauseTimer, remainingSec, replacePlan, replaceCurrentStep, resetTimer, smallerMinutes, startTimer, templateSmaller } from '../lib/session';
 import { clearStoredState, hasStoredState, initialState, saveState } from '../store/state';
 import { makeTask, seedTasks } from '../store/seed';
 import { API_URL, DAY, barriers, labels, mins } from '../lib/constants';
-import { chunkResponse, decideResponse, insightResponse, parkResponse, resizeResponse, resourceResponse, stepResponse } from '../lib/schemas';
+import { smallerResponse, chunkResponse, decideResponse, insightResponse, parkResponse, resizeResponse, resourceResponse, stepResponse } from '../lib/schemas';
 import { activeStepFor, available, buildChunks, defaultLadder, fitSize, preferred, wordCount } from '../lib/steps';
 import { age, dateKey, now } from '../lib/time';
 import { csv, isSafeHttpUrl, safeId } from '../lib/utils';
@@ -83,6 +84,14 @@ export function useController() {
         if (!firstRun)
             saveState(state);
     }, [state, firstRun]);
+    // Once a day, preset Today's energy and session length from the profile and the time of day.
+    useEffect(() => {
+        const today = dateKey(Date.now());
+        if (firstRun || !hasProfile(state.profile) || state.defaultsDay === today)
+            return;
+        const d = defaultsFor(state.profile, new Date().getHours());
+        setState(s => ({ ...s, ...d, defaultsDay: today }));
+    }, [firstRun, state.defaultsDay]);
     useEffect(() => { const h = (e: Event) => { e.preventDefault(); setDeferInstall(e); }; window.addEventListener('beforeinstallprompt', h); return () => window.removeEventListener('beforeinstallprompt', h); }, []);
     const vnow = now(state);
     const activeId = screen === 'step' ? decodeURIComponent(location.pathname.split('/')[2] || '') : '';
@@ -233,7 +242,7 @@ export function useController() {
     };
     // Write task-specific steps once, when the task is created, and save them on the task.
     const generateLadder = async (task: Pick<Task, 'title' | 'project' | 'why' | 'barrier' | 'dueDate'>, fallback: LadderItem[]) =>
-        callWithFallback<LadderItem[]>('decompose', 'decompose', { title: task.title, project: task.project, why: task.why, barrier: task.barrier, dueDate: task.dueDate, energy: state.energy, time: state.minutes }, () => fallback, validateLadder);
+        callWithFallback<LadderItem[]>('decompose', 'decompose', { title: task.title, project: task.project, why: task.why, barrier: task.barrier, dueDate: task.dueDate, energy: state.energy, time: state.minutes, profile: profileLine(state.profile) }, () => fallback, validateLadder);
     const fillLaddersInBackground = async (tasks: Task[]) => {
         if (state.mode !== 'AI-assisted' || aiStatus === 'unavailable')
             return;
@@ -251,28 +260,30 @@ export function useController() {
         if (task.ladder.slice(1).every(x => x.ai) && plan.length <= 5)
             return;
         setChunksLoading(true);
-        const out = await callWithFallback<string[] | null>('chunks', 'chunks', { title: task.title, project: task.project, why: task.why, barrier: task.barrier, energy: state.energy, time: plan.reduce((a, c) => a + c.minutes, 0), chunks: plan.map(c => ({ name: c.name, minutes: c.minutes })) }, () => null, v => {
+        const source = task.resources.find(r => r.text && r.text.trim().length > 30)?.text?.slice(0, 2000) || '';
+        const out = await callWithFallback<{ text: string; doneWhen?: string }[] | null>('chunks', 'chunks', { title: task.title, project: task.project, why: task.why, barrier: task.barrier, energy: state.energy, time: plan.reduce((a, c) => a + c.minutes, 0), chunks: plan.map(c => ({ name: c.name, minutes: c.minutes })), profile: profileLine(state.profile), source }, () => null, v => {
             const parsed = chunkResponse.safeParse(v);
             if (!parsed.success || parsed.data.chunks.length !== plan.length)
                 throw new Error('Invalid chunk plan');
-            return parsed.data.chunks.map(c => c.text);
+            return parsed.data.chunks;
         });
         if (planCtx.current.id === task.id)
             setChunksLoading(false);
         if (out)
-            updateSession(task.id, x => x.steps.length === out.length && x.steps.every((c, i) => c.minutes === plan[i]?.minutes) ? { ...x, steps: x.steps.map((c, i) => c.ai === false || x.doneIdx.includes(i) ? c : ({ ...c, text: out[i], ai: true })) } : x);
+            updateSession(task.id, x => x.steps.length === out.length && x.steps.every((c, i) => c.minutes === plan[i]?.minutes) ? { ...x, steps: x.steps.map((c, i) => c.ai === false || x.doneIdx.includes(i) ? c : ({ ...c, text: out[i].text, doneWhen: out[i].doneWhen || c.doneWhen, ai: true })) } : x);
     };
-    const startTask = (task: Task, index: number, reason = '') => {
+    const startTask = (task: Task, index: number, reason = '', opts: { minutes?: State['minutes']; energy?: State['energy'] } = {}) => {
+        const minutesNow = opts.minutes ?? state.minutes, energyNow = opts.energy ?? state.energy;
         const resumed = task.status === 'parked' && !!task.parked;
         const t = now(state);
         const gapDays = resumed && task.parked ? age(task.parked.parkedAt, state) : 0;
-        const planMinutes = gapDays >= 7 ? Math.min(state.minutes, 10) : state.minutes;
+        const planMinutes = gapDays >= 7 ? Math.min(minutesNow, 10) : minutesNow;
         const resumeNote = resumed && task.parked ? task.parked.note : '';
         const resumeWhere = resumed ? (task.parked?.reopenAt || task.resources[0]?.label || '') : '';
         planCtx.current = { id: task.id, note: resumeNote, where: resumeWhere };
         const saved = task.session && !isSessionDone(task.session) ? task.session : null;
-        const plan = saved ? saved.steps : buildChunks(task, planMinutes, state.energy, resumeNote, resumeWhere);
-        const sessionToUse = saved ? pauseTimer(saved) : newSession(plan, planMinutes, state.energy);
+        const plan = saved ? saved.steps : buildChunks(task, planMinutes, energyNow, resumeNote, resumeWhere);
+        const sessionToUse = saved ? pauseTimer(saved) : newSession(plan, planMinutes, energyNow);
         // Only one timer runs at a time: pause any other task's session.
         setState(s => ({ ...s, tasks: s.tasks.map(x => x.id === task.id
             ? { ...x, status: 'in progress', session: sessionToUse, currentSize: fitSize(index as Size, state), lastActiveAt: t, firstStartedAt: x.firstStartedAt || t, sessionStep: 0, history: [...x.history, { at: t, action: resumed ? 'resumed' : 'step_started', step: x.ladder[Math.max(0, index)]?.text }] }
@@ -628,17 +639,32 @@ export function useController() {
         notify(`Session is now ${target} minutes.`);
         upgradeChunks(active, plan);
     };
-    const makeSmaller = () => {
+    const makeSmaller = async () => {
         if (!active || !session)
             return;
-        const next = splitStep(session);
-        if (!next) {
-            notify('This step is already as small as it gets: 2 minutes.');
+        const cur = session.steps[session.index];
+        const parts = cur && templateSmaller(cur);
+        if (!cur || !parts) {
+            notify('This step is already as small as it gets.');
             return;
         }
-        updateSession(active.id, () => next);
-        log('step_adjusted', active.id, 'Too big');
-        notify('Added a 2-minute set-up step first.');
+        const at = session.index, taskId = active.id;
+        updateSession(taskId, x => replaceCurrentStep(x, parts));
+        log('step_adjusted', taskId, 'Too big');
+        notify(`Split into ${parts.length} smaller steps.`);
+        if (state.mode !== 'AI-assisted' || aiStatus === 'unavailable')
+            return;
+        const ms = smallerMinutes(cur.minutes)!;
+        const better = await callWithFallback<{ text: string; doneWhen?: string }[] | null>('smaller', 'smaller', { title: active.title, step: cur.text, minutes: ms, profile: profileLine(state.profile) }, () => null, v => {
+            const parsed = smallerResponse.safeParse(v);
+            if (!parsed.success || parsed.data.steps.length !== ms.length)
+                throw new Error('Invalid smaller steps');
+            return parsed.data.steps;
+        });
+        setAiNote('');
+        // Only replace the template texts if the person hasn't changed them meanwhile.
+        if (better)
+            updateSession(taskId, x => parts.every((p, i) => x.steps[at + i]?.text === p.text) ? { ...x, steps: x.steps.map((c, j) => j >= at && j < at + parts.length ? { ...c, text: better[j - at].text, doneWhen: better[j - at].doneWhen || c.doneWhen, ai: true } : c) } : x);
     };
     // Step edits save as you type.
     const editStep = (i: number, text: string) => {
@@ -706,7 +732,8 @@ export function useController() {
         if (!titles.length)
             return;
         const t0 = now(state);
-        const tasks = titles.map((title, i) => makeTask(safeId(), title, defaultLadder(title, ''), t0 + i));
+        const barrier = defaultBarrier(state.profile);
+        const tasks = titles.map((title, i) => makeTask(safeId(), title, defaultLadder(title, barrier), t0 + i, { barrier }));
         setState(s => ({ ...s, tasks: [...tasks, ...s.tasks], events: [...s.events, ...taskCreatedEvents(s, tasks)] }));
         setPasteText('');
         setShowPaste(false);
@@ -842,17 +869,34 @@ export function useController() {
         else
             notify('On iPhone: Share, then Add to Home Screen. On Android: use the browser menu and choose Install app.');
     };
-    const openAdd = () => { setEditTaskId(''); setNewTask({ title: '', project: '', why: '', dueDate: '', barrier: '', resourceLabel: '', resourceValue: '', resourceType: 'note' }); setLadderTouched(false); setLadderDraft(defaultLadder('your task', '')); setShowAdd(true); };
+    const openAdd = () => { setEditTaskId(''); setNewTask({ title: '', project: '', why: '', dueDate: '', barrier: defaultBarrier(state.profile), resourceLabel: '', resourceValue: '', resourceType: 'note' }); setLadderTouched(false); setLadderDraft(defaultLadder('your task', '')); setShowAdd(true); };
     const taskCreatedEvents = (s: State, tasks: Task[]) => tasks.map(t => ({ participant_code: s.participant, session_id: s.sessionId, mode: s.mode, event_type: 'task_created', task_id: t.id, time_virtual: new Date(now(s)).toISOString(), time_real: new Date().toISOString(), details: t.title }));
     const startWithTasks = () => {
         const titles = firstTasks.map(x => x.trim()).filter(Boolean);
         if (!titles.length)
             return;
         const t0 = Date.now();
-        const tasks = titles.map((title, i) => makeTask(safeId(), title, defaultLadder(title, ''), t0 + i));
+        const barrier = defaultBarrier(state.profile);
+        const tasks = titles.map((title, i) => makeTask(safeId(), title, defaultLadder(title, barrier), t0 + i, { barrier }));
         setState(s => ({ ...s, tasks, events: [...s.events, ...taskCreatedEvents(s, tasks)] }));
         setFirstRun(false);
         fillLaddersInBackground(tasks);
+    };
+    const saveProfile = (patch: Partial<Profile>) => setState(s => ({ ...s, profile: { ...s.profile, ...patch } }));
+    const tipSeen = (id: string) => state.profile.tipsSeen.includes(id);
+    const dismissTip = (id: string) => setState(s => s.profile.tipsSeen.includes(id) ? s : ({ ...s, profile: { ...s.profile, tipsSeen: [...s.profile.tipsSeen, id] } }));
+    /** End of onboarding: save the profile, preset Today, and (if a task was named) go straight into a session. */
+    const finishOnboarding = (profile: Profile, title: string) => {
+        const p: Profile = { ...profile, onboardedAt: Date.now() };
+        const d = defaultsFor(p, new Date().getHours());
+        const barrier = defaultBarrier(p);
+        const name = title.trim();
+        const task = name ? makeTask(safeId(), name, defaultLadder(name, barrier), Date.now(), { barrier }) : null;
+        setState(s => ({ ...s, ...d, defaultsDay: dateKey(Date.now()), profile: p, tasks: task ? [task] : [], events: task ? [...s.events, ...taskCreatedEvents(s, [task])] : s.events }));
+        setFirstRun(false);
+        log('onboarding_done', task?.id || '', profileLine(p) || 'skipped profile');
+        if (task)
+            startTask(task, 0, 'first task', d);
     };
     const startWithSamples = () => {
         const tasks = seedTasks();
@@ -880,6 +924,6 @@ export function useController() {
         if (screen === 'step' && (!active || !active.session))
             navigate('/', { replace: true });
     }, [screen, active?.id, !!active?.session]);
-    return { showPaste, setShowPaste, pasteText, setPasteText, togglePin, deleteTask, openEdit, pasteTasks, session, sessionDone, toastAction, setToastAction, leaveSession, makeSmaller, editStep, openStepEditor, closeStepEditor, updateSession, chunks, chunkIdx, timer, timerOn, setTimer, setTimerOn, state, setState, firstRun, setFirstRun, screen, setScreen, activeId, setActiveId, activeIndex, setActiveIndex, showPark, setShowPark, showAdd, setShowAdd, showResourceAdd, setShowResourceAdd, resourceName, setResourceName, resourceValue, setResourceValue, resourceKind, setResourceKind, showTasks, setShowTasks, showTest, setShowTest, showPlan, setShowPlan, showWelcome, setShowWelcome, welcomeTask, setWelcomeTask, welcomeSize, setWelcomeSize, parkNote, setParkNote, parkReason, setParkReason, parkRemind, setParkRemind, parkReopen, setParkReopen, parkSummary, setParkSummary, toast, setToast, deferInstall, setDeferInstall, newTask, setNewTask, ladderDraft, setLadderDraft, ladderTouched, setLadderTouched, busy, setBusy, aiNote, setAiNote, previewResource, setPreviewResource, buddyDraft, setBuddyDraft, carryId, setCarryId, insightText, setInsightText, patternBusy, setPatternBusy, feedbackNote, setFeedbackNote, showFeedback, setShowFeedback, editingBuddyOpen, setEditingBuddyOpen, editTaskId, setEditTaskId, firstTasks, setFirstTasks, editingChunk, setEditingChunk, chunkDraft, setChunkDraft, progressNote, setProgressNote, welcomeNew, setWelcomeNew, pendingPick, setPendingPick, aiStatus, setAiStatus, chunksLoading, setChunksLoading, generating, setGenerating, pickIndex, setPickIndex, planCtx, hold, aiTimes, aiCache, vnow, active, sortedTasks, availableTasks, suggested, suggestedSize, suggestedIndex, log, updateTask, notify, ruleStep, aiCall, recordAi, callWithFallback, validateLadder, generateLadder, fillLaddersInBackground, upgradeChunks, startTask, changeSize, anotherWay, openSuggested, decideForMe, addTask, extractFile, addResourceToTask, resourceSteps, savePark, confirmPark, goChunk, completeChunk, advanceSession, markFinished, resizePlan, saveChunkEdit, saveProgressNote, answerFeedback, reopen, oldParked, untouched, earlyNudge, followUp, nudge, earlyAction, clearAllData, loadSamples, exportEvents, copyEvents, derived, patterns, generatePatterns, openResource, holdStart, holdEnd, install, openAdd, taskCreatedEvents, startWithTasks, startWithSamples, startOver, planTotal, curChunk, shorterPlan, longerPlan, navigate, location };
+    return { saveProfile, tipSeen, dismissTip, finishOnboarding, showPaste, setShowPaste, pasteText, setPasteText, togglePin, deleteTask, openEdit, pasteTasks, session, sessionDone, toastAction, setToastAction, leaveSession, makeSmaller, editStep, openStepEditor, closeStepEditor, updateSession, chunks, chunkIdx, timer, timerOn, setTimer, setTimerOn, state, setState, firstRun, setFirstRun, screen, setScreen, activeId, setActiveId, activeIndex, setActiveIndex, showPark, setShowPark, showAdd, setShowAdd, showResourceAdd, setShowResourceAdd, resourceName, setResourceName, resourceValue, setResourceValue, resourceKind, setResourceKind, showTasks, setShowTasks, showTest, setShowTest, showPlan, setShowPlan, showWelcome, setShowWelcome, welcomeTask, setWelcomeTask, welcomeSize, setWelcomeSize, parkNote, setParkNote, parkReason, setParkReason, parkRemind, setParkRemind, parkReopen, setParkReopen, parkSummary, setParkSummary, toast, setToast, deferInstall, setDeferInstall, newTask, setNewTask, ladderDraft, setLadderDraft, ladderTouched, setLadderTouched, busy, setBusy, aiNote, setAiNote, previewResource, setPreviewResource, buddyDraft, setBuddyDraft, carryId, setCarryId, insightText, setInsightText, patternBusy, setPatternBusy, feedbackNote, setFeedbackNote, showFeedback, setShowFeedback, editingBuddyOpen, setEditingBuddyOpen, editTaskId, setEditTaskId, firstTasks, setFirstTasks, editingChunk, setEditingChunk, chunkDraft, setChunkDraft, progressNote, setProgressNote, welcomeNew, setWelcomeNew, pendingPick, setPendingPick, aiStatus, setAiStatus, chunksLoading, setChunksLoading, generating, setGenerating, pickIndex, setPickIndex, planCtx, hold, aiTimes, aiCache, vnow, active, sortedTasks, availableTasks, suggested, suggestedSize, suggestedIndex, log, updateTask, notify, ruleStep, aiCall, recordAi, callWithFallback, validateLadder, generateLadder, fillLaddersInBackground, upgradeChunks, startTask, changeSize, anotherWay, openSuggested, decideForMe, addTask, extractFile, addResourceToTask, resourceSteps, savePark, confirmPark, goChunk, completeChunk, advanceSession, markFinished, resizePlan, saveChunkEdit, saveProgressNote, answerFeedback, reopen, oldParked, untouched, earlyNudge, followUp, nudge, earlyAction, clearAllData, loadSamples, exportEvents, copyEvents, derived, patterns, generatePatterns, openResource, holdStart, holdEnd, install, openAdd, taskCreatedEvents, startWithTasks, startWithSamples, startOver, planTotal, curChunk, shorterPlan, longerPlan, navigate, location };
 }
 export type Controller = ReturnType<typeof useController>;

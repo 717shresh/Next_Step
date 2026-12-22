@@ -1,6 +1,8 @@
 import { useEffect } from 'react';
 import { Check, ChevronLeft, FileText, Pause, Play, Plus, RotateCcw, Scissors, ThumbsDown, ThumbsUp } from 'lucide-react';
 import { useCtl } from '../../app/context';
+import { Tip } from '../../ui/Tip';
+import { sessionTip } from '../../lib/profile';
 import { formatClock } from '../../lib/session';
 import { ago } from '../../lib/time';
 
@@ -84,6 +86,7 @@ export function SessionView() {
             </aside>
 
             <div className="session-main">
+                <Tip id="session"><b>Your first session.</b> {sessionTip(state.profile)} Pause &amp; save keeps your place when you need to stop.</Tip>
                 {active.parked && !stoppedHere && <div className="resume-card"><div className="eyebrow">RESUME FROM HERE</div><b>{active.parked.note}</b>{active.parked.nextAction && active.parked.nextAction !== active.parked.note && <p>Next: {active.parked.nextAction}</p>}{active.parked.doneSoFar && <p>Done so far: {active.parked.doneSoFar}</p>}{active.parked.reopenAt && <p>Reopen: {active.parked.reopenAt}</p>}</div>}
 
                 <div className="section-row"><h3>Your steps</h3>{chunksLoading && <small className="ai-status">Writing steps for this task…</small>}</div>
@@ -99,6 +102,7 @@ export function SessionView() {
                                 <textarea rows={2} value={c.text} autoFocus onChange={e => editStep(i, e.target.value)} onBlur={closeStepEditor} aria-label={`Step ${i + 1} text`}/>
                                 <div className="chunk-edit-actions"><small className="saved-flag">Saved</small><button className="text-link" onMouseDown={e => e.preventDefault()} onClick={closeStepEditor}>Done</button></div>
                             </> : <b>{c.text}</b>}
+                            {now && editingChunk !== i && c.doneWhen && <div className="done-when"><Check size={13} aria-hidden="true"/> Done when: {c.doneWhen}</div>}
                             {editingChunk !== i && <small>{c.name} · {c.minutes} min{c.ai ? ' · written by AI' : ''}</small>}
                             {now && stoppedHere && active.parked && <div className="stopped-note">“{active.parked.note}”{active.parked.reopenAt && <span> · Reopen: {active.parked.reopenAt}</span>}</div>}
                         </div>

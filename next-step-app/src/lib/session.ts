@@ -30,15 +30,39 @@ export const completeStep = (s: Session): Session => {
     return n >= 0 ? goToStep(next, n) : { ...next, remainingSec: 0 };
 };
 
-/** Split the current step: a 2-minute set-up step first, then the rest. Total time stays the same. */
-export const splitStep = (s: Session): Session | null => {
-    const cur = s.steps[s.index];
-    if (!cur || cur.minutes <= 2)
+/** Minutes for the smaller steps: a 2-minute set-up, then the rest in one or two parts. Null if already tiny. */
+export const smallerMinutes = (m: number): number[] | null => {
+    if (m <= 3)
         return null;
-    const setup: Chunk = { name: cur.name, minutes: 2, text: 'Get set up: open only what you need for this step and write one line.', ai: false };
-    const steps = [...s.steps.slice(0, s.index), setup, { ...cur, minutes: cur.minutes - 2 }, ...s.steps.slice(s.index + 1)];
-    const doneIdx = s.doneIdx.map(i => (i > s.index ? i + 1 : i));
-    return { ...s, steps, doneIdx, endsAt: null, remainingSec: 120 };
+    const rest = m - 2;
+    if (rest <= 5)
+        return [2, rest];
+    const a = Math.ceil(rest / 2);
+    return [2, a, rest - a];
+};
+
+/** Template split used straight away (and when AI is off). AI may rewrite the texts afterwards. */
+export const templateSmaller = (step: Chunk): Chunk[] | null => {
+    const ms = smallerMinutes(step.minutes);
+    if (!ms)
+        return null;
+    const setup = 'Get set up: put in front of you only what this step needs.';
+    const texts = ms.length === 2 ? [setup, step.text] : [setup, `First half: ${step.text}`, `Second half: ${step.text}`];
+    const done = ms.length === 2 ? ['What you need is open.', step.doneWhen] : ['What you need is open.', 'About half of it is done.', step.doneWhen];
+    return ms.map((minutes, i) => ({ name: i === 0 ? 'Set-up' : step.name, minutes, text: texts[i], doneWhen: done[i] }));
+};
+
+/** Replace the current step with smaller parts. Total time stays the same. */
+export const replaceCurrentStep = (s: Session, parts: Chunk[]): Session => {
+    const steps = [...s.steps.slice(0, s.index), ...parts, ...s.steps.slice(s.index + 1)];
+    const doneIdx = s.doneIdx.map(i => (i > s.index ? i + parts.length - 1 : i));
+    return { ...s, steps, doneIdx, endsAt: null, remainingSec: (parts[0]?.minutes || 2) * 60 };
+};
+
+/** Split the current step using the template. */
+export const splitStep = (s: Session): Session | null => {
+    const parts = s.steps[s.index] && templateSmaller(s.steps[s.index]);
+    return parts ? replaceCurrentStep(s, parts) : null;
 };
 
 export const editStepText = (s: Session, i: number, text: string): Session =>

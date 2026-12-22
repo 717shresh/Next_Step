@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { completeStep, editStepText, formatClock, goToStep, isSessionDone, newSession, pauseTimer, remainingSec, replacePlan, splitStep, startTimer } from './session';
+import { smallerMinutes, completeStep, editStepText, formatClock, goToStep, isSessionDone, newSession, pauseTimer, remainingSec, replacePlan, splitStep, startTimer } from './session';
 import type { Chunk } from '../types';
 
 const steps: Chunk[] = [
@@ -46,13 +46,19 @@ describe('steps', () => {
         const s = completeStep({ ...goToStep(s0, 0), doneIdx: [1] });
         expect(s.index).toBe(2);
     });
-    it('make it smaller adds a 2-minute set-up step and keeps the total', () => {
+    it('make it smaller splits into a 2-minute set-up plus smaller parts and keeps the total', () => {
         const s = splitStep(goToStep({ ...s0, doneIdx: [0, 2] }, 1))!;
-        expect(s.steps.map(x => x.minutes)).toEqual([2, 2, 8, 3]);
+        expect(s.steps.map(x => x.minutes)).toEqual([2, 2, 4, 4, 3]);
         expect(s.index).toBe(1);
-        expect(s.doneIdx).toEqual([0, 3]);
+        expect(s.doneIdx).toEqual([0, 4]);
         expect(s.remainingSec).toBe(120);
         expect(splitStep(s0)).toBeNull();
+    });
+    it('picks sensible smaller sizes', () => {
+        expect(smallerMinutes(3)).toBeNull();
+        expect(smallerMinutes(5)).toEqual([2, 3]);
+        expect(smallerMinutes(7)).toEqual([2, 5]);
+        expect(smallerMinutes(25)).toEqual([2, 12, 11]);
     });
     it('edits mark the step as written by the user', () => {
         const s = editStepText(steps.length ? s0 : s0, 1, 'Write two lines');

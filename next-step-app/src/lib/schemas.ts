@@ -7,4 +7,5 @@ export const parkResponse = z.object({ doneSoFar: z.string(), stoppedAt: z.strin
 export const welcomeResponse = z.object({ step: z.string().min(5), minutes: z.number().positive() });
 export const resourceResponse = z.object({ steps: z.array(z.object({ text: z.string().min(5), evidence: z.string().min(3) })) });
 export const insightResponse = z.object({ text: z.string().min(5) });
-export const chunkResponse = z.object({ chunks: z.array(z.object({ text: z.string().min(5).max(150) })).min(3).max(9) });
+export const chunkResponse = z.object({ chunks: z.array(z.object({ text: z.string().min(5).max(150), doneWhen: z.string().max(120).optional() })).min(3).max(9) });
+export const smallerResponse = z.object({ steps: z.array(z.object({ text: z.string().min(5).max(150), doneWhen: z.string().max(120).optional() })).min(2).max(3) });

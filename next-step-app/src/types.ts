@@ -94,6 +94,8 @@ export type State = {
     sessionId: string;
     bannerDismissed: string[];
     lastWelcomeDay: string;
+    /** The day Today's energy and time were last preset from the profile. */
+    defaultsDay?: string;
     patternsHidden: boolean;
     modeChosen?: boolean;
     /** v4 */
@@ -106,6 +108,8 @@ export type Chunk = {
     name: string;
     minutes: number;
     text: string;
+    /** A short, checkable finish line, e.g. "Three headings are written". */
+    doneWhen?: string;
     ai?: boolean;
 };
 export type Session = {
