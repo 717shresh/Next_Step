@@ -126,6 +126,46 @@ h3 {
   color:#6B6B66;
   margin:0 0 26px
 }
+.getting-started,.resume-card,.progress-notes {
+  background:#F3F1EA;
+  border:1px solid #e1dfd7;
+  border-radius:16px;
+  padding:16px;
+  margin:16px 0;
+  font-size:14px;
+  line-height:1.5
+}
+.getting-started p,.resume-card p,.saved-note p {
+  margin:7px 0 0;
+  color:#5f5f59
+}
+.onboarding-steps {
+  display:grid;
+  gap:7px;
+  margin:18px 0;
+  padding:14px;
+  border-radius:14px;
+  background:#F3F1EA;
+  color:#44443f;
+  font-size:14px;
+  font-weight:600
+}
+.progress-notes textarea {
+  width:100%;
+  margin:8px 0 10px
+}
+.saved-note {
+  margin-top:13px;
+  padding-top:12px;
+  border-top:1px solid #ddd9cf;
+  font-size:13px
+}
+.step-hint {
+  color:#6B6B66;
+  font-size:14px;
+  line-height:1.5;
+  margin:0 0 14px
+}
 .muted {
   color:#6B6B66;
   font-size:14px;
