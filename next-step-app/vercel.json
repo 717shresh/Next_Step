@@ -2,6 +2,12 @@
   "functions": {
     "api/next-step-ai.ts": {
       "maxDuration": 25
+    },
+    "api/delete-account.ts": {
+      "maxDuration": 10
+    },
+    "api/keep-alive.ts": {
+      "maxDuration": 10
     }
   },
   "headers": [
@@ -28,6 +34,12 @@
     {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/keep-alive",
+      "schedule": "0 9 * * *"
     }
   ]
 }

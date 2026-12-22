@@ -1890,3 +1890,99 @@ th,td {
 .ob.ob-welcome h1 {
   font-size:36px
 }
+
+/* ---------- v2 accounts ---------- */
+.signin label {
+  display:block;
+  font-weight:700;
+  margin:14px 0 6px
+}
+.signin .primary.full,.signin .secondary.full {
+  margin-top:12px
+}
+.google-btn {
+  gap:10px
+}
+.or {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  margin:16px 0 0;
+  color:var(--muted-2);
+  font-size:13px
+}
+.or::before,.or::after {
+  content:"";
+  flex:1;
+  height:1px;
+  background:var(--line)
+}
+.code-input {
+  font-size:24px;
+  letter-spacing:.3em;
+  text-align:center;
+  font-variant-numeric:tabular-nums
+}
+.form-error {
+  color:#b42318;
+  font-size:14px;
+  margin:8px 0 0
+}
+.signin-links {
+  display:flex;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:8px;
+  margin-top:12px
+}
+.signin-links .text-link {
+  display:inline-flex;
+  align-items:center;
+  gap:4px
+}
+.sync-pill {
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  font-size:12px;
+  font-weight:600;
+  color:var(--muted-3);
+  background:var(--warm);
+  border-radius:999px;
+  padding:6px 10px;
+  margin-right:auto;
+  margin-left:10px
+}
+.account-line {
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+  margin:4px 0 12px
+}
+.sync-state {
+  font-size:13px;
+  color:var(--success)
+}
+.sync-state.offline,.sync-state.error {
+  color:var(--muted-3)
+}
+.account-data {
+  display:flex;
+  flex-wrap:wrap;
+  gap:6px 18px;
+  margin-top:14px;
+  padding-top:12px;
+  border-top:1px solid var(--line)
+}
+.account-data .text-link {
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  padding-left:0
+}
+.text-link.danger {
+  color:#b42318
+}
+.ob-welcome .secondary.full {
+  margin-top:10px
+}

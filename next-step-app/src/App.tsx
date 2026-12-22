@@ -11,6 +11,7 @@ import { ReviewView } from './features/review/ReviewView';
 import { SessionView } from './features/session/SessionView';
 import { TodayView } from './features/today/TodayView';
 import { TasksView } from './features/tasks/TasksView';
+import { AuthCallback } from './features/auth/SignIn';
 
 export default function App() {
     return <BrowserRouter basename={import.meta.env.BASE_URL}><Root /></BrowserRouter>;
@@ -22,14 +23,15 @@ function Root() {
 }
 
 function Shell() {
-    const { firstRun, screen } = useCtl();
+    const { firstRun, screen, location } = useCtl();
+    const authReturn = location.pathname.startsWith('/auth/');
     const showNav = screen === 'home' && !firstRun;
     return <div className={`app-frame ${showNav ? 'has-nav' : ''}`}>
         {showNav && <SideNav />}
         <main className={`app-shell ${screen === 'step' ? 'is-session' : ''}`}>
             {screen === 'home' && <TopBar />}
             <div className={`app-content ${screen === 'step' ? 'step-screen' : ''}`}>
-                {firstRun && screen === 'home' ? <FirstRun /> : <Routes>
+                {authReturn ? <AuthCallback /> : firstRun && screen === 'home' ? <FirstRun /> : <Routes>
                     <Route path="/" element={<TodayView />} />
                     <Route path="/tasks" element={<TasksView />} />
                     <Route path="/buddy" element={<BuddyView />} />

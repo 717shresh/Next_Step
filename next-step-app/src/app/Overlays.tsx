@@ -9,6 +9,7 @@ import { makeTask } from '../store/seed';
 import { modal } from '../ui/modal';
 import { useCtl } from './context';
 import { Tip } from '../ui/Tip';
+import { SignInSheet } from '../features/auth/SignIn';
 
 export function Overlays() {
     const { toastAction, setToastAction, setToast, showPaste, setShowPaste, pasteText, setPasteText, pasteTasks, taskCreatedEvents, state, setState, screen, showPark, setShowPark, showAdd, setShowAdd, showResourceAdd, setShowResourceAdd, resourceName, setResourceName, resourceValue, setResourceValue, resourceKind, setResourceKind, showTasks, setShowTasks, showTest, setShowTest, showPlan, setShowPlan, showWelcome, setShowWelcome, welcomeTask, parkNote, setParkNote, parkReason, setParkReason, parkRemind, setParkRemind, parkReopen, setParkReopen, parkSummary, setParkSummary, toast, newTask, setNewTask, ladderDraft, setLadderDraft, ladderTouched, setLadderTouched, busy, setBusy, aiNote, setAiNote, previewResource, setPreviewResource, buddyDraft, setBuddyDraft, carryId, setCarryId, feedbackNote, setFeedbackNote, showFeedback, setShowFeedback, editingBuddyOpen, setEditingBuddyOpen, editTaskId, setEditTaskId, welcomeNew, setWelcomeNew, setPendingPick, vnow, active, sortedTasks, log, updateTask, notify, generateLadder, startTask, addTask, extractFile, addResourceToTask, resourceSteps, savePark, confirmPark, answerFeedback, reopen, clearAllData, loadSamples, exportEvents, copyEvents, derived, navigate } = useCtl();
@@ -121,5 +122,6 @@ export function Overlays() {
  {editingBuddyOpen && modal('Change study buddy', <><label>Buddy name</label><input value={buddyDraft} onChange={e => setBuddyDraft(e.target.value)}/><button className="primary full" onClick={() => { setState(s => ({ ...s, buddyName: buddyDraft.trim() || 'Riya' })); setEditingBuddyOpen(false); }}>Save</button></>, () => setEditingBuddyOpen(false))}
  
  {showPaste && modal('Paste a list', <><p className="muted">Paste from your notes, Jira, Trello or a chat. Each line becomes a task; bullets and checkboxes are removed.</p><textarea rows={8} value={pasteText} onChange={e => setPasteText(e.target.value)} placeholder={'Book the venue\n- Email the client\n[ ] Read chapter 4'} aria-label="Tasks, one per line"/><p className="fine">{parseTaskList(pasteText).length} task{parseTaskList(pasteText).length === 1 ? '' : 's'} found.</p><button className="primary full" disabled={!parseTaskList(pasteText).length} onClick={pasteTasks}>Add these tasks</button></>, () => setShowPaste(false))}
+<SignInSheet />
 </>;
 }

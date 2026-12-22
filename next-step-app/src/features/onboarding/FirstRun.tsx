@@ -13,7 +13,7 @@ const examples: Record<string, string[]> = {
 };
 
 export function FirstRun() {
-    const { finishOnboarding, startWithSamples } = useCtl();
+    const { finishOnboarding, startWithSamples, authEnabled, setShowSignIn } = useCtl();
     const [step, setStep] = useState<'welcome' | 'how' | 'profile' | 'task'>('welcome');
     const [profile, setProfile] = useState<Profile>(emptyProfile());
     const [title, setTitle] = useState('');
@@ -21,7 +21,7 @@ export function FirstRun() {
     const stepNo = { welcome: 0, how: 1, profile: 2, task: 3 }[step];
     const dots = <div className="ob-dots" aria-label={`Step ${stepNo} of 3`}>{[1, 2, 3].map(i => <span key={i} className={i <= stepNo ? 'on' : ''}/>)}</div>;
     if (step === 'welcome')
-        return <section className="first-run ob ob-welcome"><h1>Start the task you keep putting off.</h1><p className="subhead">One small step at a time. Pause whenever you need to, and pick up exactly where you stopped.</p><button className="primary full" onClick={() => setStep('how')}>Get started <ArrowRight size={18}/></button><button className="text-link" onClick={startWithSamples}>Look around with sample tasks first</button><p className="fine">No sign-up needed. Your tasks stay on this device.</p></section>;
+        return <section className="first-run ob ob-welcome"><h1>Start the task you keep putting off.</h1><p className="subhead">One small step at a time. Pause whenever you need to, and pick up exactly where you stopped.</p><button className="primary full" onClick={() => setStep('how')}>Get started <ArrowRight size={18}/></button>{authEnabled && <button className="secondary full" onClick={() => setShowSignIn(true)}>I already have an account</button>}<button className="text-link" onClick={startWithSamples}>Look around with sample tasks first</button><p className="fine">No sign-up needed. Your tasks stay on this device{authEnabled ? ' until you choose to sign in' : ''}.</p></section>;
     if (step === 'how')
         return <section className="first-run ob">{dots}<p className="eyebrow">HOW IT WORKS</p><h1>Three things to know</h1><ol className="ob-cards">
             <li><ListChecks size={22}/><b>Pick one task</b><span>Only one. The one you keep avoiding is a good choice.</span></li>
