@@ -1,5 +1,7 @@
 # Switching on accounts and sync (Supabase, free)
 
+Sign-in options: Google, email + password (with "Forgot password?"), and a no-password email code.
+
 Without these steps the app works fully as guest-only and hides every sign-in button.
 Takes about 20 minutes. You do every step yourself; never paste keys into a chat.
 
@@ -20,7 +22,8 @@ Takes about 20 minutes. You do every step yourself; never paste keys into a chat
    <p>Enter this code in the app: <strong>{{ .Token }}</strong></p>
    <p>Or <a href="{{ .ConfirmationURL }}">tap here to sign in</a>.</p>
    ```
-   Do the same for the **Confirm signup** template (first-time sign-ins use it).
+   Do the same for the **Confirm signup** template (first-time sign-ins use it). The **Reset Password** template can stay as it is (it sends a link).
+4. **Authentication → Sign In / Providers → Email**: set the minimum password length to 8.
 3. Note: Supabase's built-in email only sends a few emails per hour. That's fine for a demo. For real use, add a free SMTP sender (for example Resend) under **Authentication → Emails → SMTP Settings**.
 
 ## 4. Google sign-in (optional but recommended)

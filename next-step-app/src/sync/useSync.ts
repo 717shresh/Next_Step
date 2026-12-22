@@ -42,6 +42,8 @@ export function useSync({ firstRun, setFirstRun, notify }: { firstRun: boolean; 
     const [status, setStatus] = useState<SyncStatus>('off');
     const [lastSync, setLastSync] = useState(() => readMeta().lastSync);
     const [showSignIn, setShowSignIn] = useState(false);
+    // True after the person opens a password-reset link: the sign-in sheet asks for a new password.
+    const [passwordRecovery, setPasswordRecovery] = useState(false);
     const userRef = useRef<User | null>(null);
     const firstRunRef = useRef(firstRun);
     firstRunRef.current = firstRun;
@@ -243,6 +245,10 @@ export function useSync({ firstRun, setFirstRun, notify }: { firstRun: boolean; 
             say(`Sign-in didn’t work: ${authError}. You can keep using the app as a guest.`);
         const { data } = supabase.auth.onAuthStateChange((event, session) => {
             const u = session?.user || null;
+            if (event === 'PASSWORD_RECOVERY') {
+                setPasswordRecovery(true);
+                setShowSignIn(true);
+            }
             // Supabase advises not to await its own calls inside this callback.
             window.setTimeout(() => {
                 if (u && userRef.current?.id !== u.id)
@@ -279,6 +285,52 @@ export function useSync({ firstRun, setFirstRun, notify }: { firstRun: boolean; 
         const { error } = await supabase.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: authRedirect() } });
         if (error)
             say(`Google sign-in didn’t start: ${error.message}`);
+    };
+    const friendly = (m: string) => /invalid login credentials/i.test(m) ? 'That email and password don’t match. Try again, or reset your password.'
+        : /email not confirmed/i.test(m) ? 'Please confirm your email first: open the link we sent you, then sign in.'
+            : /already registered|already been registered/i.test(m) ? 'There’s already an account with this email. Sign in instead.'
+                : /rate|seconds|too many/i.test(m) ? 'Too many tries. Please wait a minute and try again.'
+                    : /password/i.test(m) && /least|short|weak/i.test(m) ? 'Please choose a longer password (at least 8 characters).' : m;
+    const signInPassword = async (email: string, password: string): Promise<string | null> => {
+        if (!supabase)
+            return 'Accounts are not set up.';
+        const { error } = await supabase.auth.signInWithPassword({ email, password });
+        if (error)
+            return friendly(error.message);
+        setShowSignIn(false);
+        return null;
+    };
+    /** Returns 'confirm' when the account was created but the email must be confirmed first. */
+    const signUpPassword = async (email: string, password: string): Promise<{ error?: string; confirm?: boolean }> => {
+        if (!supabase)
+            return { error: 'Accounts are not set up.' };
+        const { data, error } = await supabase.auth.signUp({ email, password, options: { emailRedirectTo: authRedirect() } });
+        if (error)
+            return { error: friendly(error.message) };
+        // Supabase hides whether an email is already registered: an existing account comes back with no identities.
+        if (data.user && !data.user.identities?.length)
+            return { error: 'There’s already an account with this email. Sign in instead.' };
+        if (!data.session)
+            return { confirm: true };
+        setShowSignIn(false);
+        return {};
+    };
+    const resetPassword = async (email: string): Promise<string | null> => {
+        if (!supabase)
+            return 'Accounts are not set up.';
+        const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: authRedirect() });
+        return error ? friendly(error.message) : null;
+    };
+    const updatePassword = async (password: string): Promise<string | null> => {
+        if (!supabase)
+            return 'Accounts are not set up.';
+        const { error } = await supabase.auth.updateUser({ password });
+        if (error)
+            return friendly(error.message);
+        setPasswordRecovery(false);
+        setShowSignIn(false);
+        say('Password changed. You’re signed in.');
+        return null;
     };
     const sendCode = async (email: string): Promise<string | null> => {
         if (!supabase)
@@ -329,5 +381,5 @@ export function useSync({ firstRun, setFirstRun, notify }: { firstRun: boolean; 
         window.location.assign(import.meta.env.BASE_URL);
     };
 
-    return { authEnabled, user, syncStatus: status, lastSync, showSignIn, setShowSignIn, signInGoogle, sendCode, verifyCode, signOut, deleteAccount, syncNow: () => { flush(); pull(true); } };
+    return { authEnabled, user, syncStatus: status, lastSync, showSignIn, setShowSignIn, passwordRecovery, setPasswordRecovery, signInGoogle, signInPassword, signUpPassword, resetPassword, updatePassword, sendCode, verifyCode, signOut, deleteAccount, syncNow: () => { flush(); pull(true); } };
 }

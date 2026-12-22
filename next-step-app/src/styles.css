@@ -1986,3 +1986,32 @@ th,td {
 .ob-welcome .secondary.full {
   margin-top:10px
 }
+.pw-wrap {
+  position:relative
+}
+.pw-wrap .first-input {
+  padding-right:52px
+}
+.pw-toggle {
+  position:absolute;
+  right:4px;
+  top:50%;
+  transform:translateY(-50%);
+  width:44px;
+  height:44px;
+  border:0;
+  background:transparent;
+  color:var(--muted-2);
+  display:grid;
+  place-items:center;
+  border-radius:10px
+}
+.auth-tabs {
+  margin:14px 0 0
+}
+.back-link {
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  margin-top:12px
+}
