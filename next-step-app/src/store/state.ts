@@ -10,7 +10,7 @@ export const emptyProfile = (): Profile => ({ name: '', useFor: [], startStyle: 
 export const initialState = (): State => ({
     tasks: seedTasks(), events: [], virtualOffset: 0, energy: 'Medium', minutes: 25, buddyName: 'Riya', nudges: [true, true, true], sharedResources: [true, false],
     mode: 'AI-assisted', participant: '', sessionId: `NS-${Math.random().toString(36).slice(2, 8).toUpperCase()}`, bannerDismissed: [], lastWelcomeDay: '', patternsHidden: false,
-    schemaVersion: 4, profile: emptyProfile(),
+    schemaVersion: 4, profile: emptyProfile(), tombstones: {},
 });
 
 const arr = <T,>(v: unknown, fallback: T[] = []): T[] => (Array.isArray(v) ? (v as T[]) : fallback);
@@ -44,6 +44,7 @@ export const migrate = (v: any): State => {
         events: arr<EventRow>(v.events),
         bannerDismissed: arr<string>(v.bannerDismissed),
         schemaVersion: 4,
+        tombstones: v.tombstones && typeof v.tombstones === 'object' && !Array.isArray(v.tombstones) ? v.tombstones : {},
         profile: { ...profile, useFor: arr(profile.useFor), blockers: arr(profile.blockers), tipsSeen: arr(profile.tipsSeen) },
     };
 };

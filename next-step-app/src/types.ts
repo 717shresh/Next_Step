@@ -99,6 +99,8 @@ export type State = {
     /** v4 */
     schemaVersion: 4;
     profile: Profile;
+    /** Deleted task ids and when they were deleted, so a delete can sync later. */
+    tombstones: Record<string, number>;
 };
 export type Chunk = {
     name: string;

@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import type { Size, Mode, Resource, LadderItem, Task, EventRow, State, Chunk } from '../types';
+import type { Size, Mode, Resource, LadderItem, Task, EventRow, State, Chunk, Session } from '../types';
 import { useAppStore } from '../store/appStore';
+import { STORE_V4, migrate } from '../store/state';
+import { MAX_PINNED, parseTaskList } from '../lib/tasks';
+import { completeStep, editStepText, formatClock, goToStep, isSessionDone, newSession, pauseTimer, remainingSec, replacePlan, resetTimer, splitStep, startTimer } from '../lib/session';
 import { clearStoredState, hasStoredState, initialState, saveState } from '../store/state';
 import { makeTask, seedTasks } from '../store/seed';
 import { API_URL, DAY, barriers, labels, mins } from '../lib/constants';
@@ -19,7 +22,6 @@ export function useController() {
     const location = useLocation();
     const screen: 'home' | 'step' = location.pathname.startsWith('/session') ? 'step' : 'home';
     const setScreen = (v: 'home' | 'step') => { if (v === 'home' && location.pathname !== '/') navigate('/'); };
-    const [activeId, setActiveId] = useState('');
     const [activeIndex, setActiveIndex] = useState(0);
     const [showPark, setShowPark] = useState(false);
     const [showAdd, setShowAdd] = useState(false);
@@ -38,9 +40,10 @@ export function useController() {
     const [parkRemind, setParkRemind] = useState(true);
     const [parkReopen, setParkReopen] = useState('');
     const [parkSummary, setParkSummary] = useState<any>(null);
-    const [timer, setTimer] = useState(120);
-    const [timerOn, setTimerOn] = useState(false);
     const [toast, setToast] = useState('');
+    const [toastAction, setToastAction] = useState<{ label: string; run: () => void } | null>(null);
+    const toastTimer = useRef<number | undefined>(undefined);
+    const [tick, setTick] = useState(() => Date.now());
     const [deferInstall, setDeferInstall] = useState<any>(null);
     const [newTask, setNewTask] = useState({ title: '', project: '', why: '', dueDate: '', barrier: '', resourceLabel: '', resourceValue: '', resourceType: 'note' as 'note' | 'link' | 'file' });
     const [ladderDraft, setLadderDraft] = useState<LadderItem[]>(defaultLadder('your task', ''));
@@ -57,8 +60,6 @@ export function useController() {
     const [editingBuddyOpen, setEditingBuddyOpen] = useState(false);
     const [editTaskId, setEditTaskId] = useState('');
     const [firstTasks, setFirstTasks] = useState(['', '', '']);
-    const [chunks, setChunks] = useState<Chunk[]>([]);
-    const [chunkIdx, setChunkIdx] = useState(0);
     const [editingChunk, setEditingChunk] = useState(-1);
     const [chunkDraft, setChunkDraft] = useState('');
     const [progressNote, setProgressNote] = useState('');
@@ -82,20 +83,57 @@ export function useController() {
         if (!firstRun)
             saveState(state);
     }, [state, firstRun]);
+    useEffect(() => { const h = (e: Event) => { e.preventDefault(); setDeferInstall(e); }; window.addEventListener('beforeinstallprompt', h); return () => window.removeEventListener('beforeinstallprompt', h); }, []);
+    const vnow = now(state);
+    const activeId = screen === 'step' ? decodeURIComponent(location.pathname.split('/')[2] || '') : '';
+    const setActiveId = (_id: string) => { };
+    const active = state.tasks.find(t => t.id === activeId);
+    const session = active?.session ?? null;
+    const chunks = session?.steps ?? [];
+    const chunkIdx = session?.index ?? 0;
+    const timerOn = !!session?.endsAt;
+    const timer = session ? remainingSec(session, tick) : 0;
+    const sessionDone = !!session && isSessionDone(session);
+    const updateSession = (id: string, fn: (x: Session) => Session) => setState(s => ({ ...s, tasks: s.tasks.map(t => t.id === id && t.session ? { ...t, session: fn(t.session) } : t) }));
+    const setTimerOn = (v: boolean | ((on: boolean) => boolean)) => {
+        if (!active?.session)
+            return;
+        const on = typeof v === 'function' ? v(timerOn) : v;
+        updateSession(active.id, x => on ? startTimer(x) : pauseTimer(x));
+    };
+    const setTimer = (_sec: number) => { if (active?.session) updateSession(active.id, resetTimer); };
+    // Re-render every half second while a timer runs; the time itself comes from endsAt.
     useEffect(() => {
         if (!timerOn)
             return;
-        const id = window.setInterval(() => setTimer(v => Math.max(0, v - 1)), 1000);
+        setTick(Date.now());
+        const id = window.setInterval(() => setTick(Date.now()), 500);
         return () => clearInterval(id);
     }, [timerOn]);
     useEffect(() => {
-        if (timer === 0)
-            setTimerOn(false);
-    }, [timer]);
-    useEffect(() => { const h = (e: Event) => { e.preventDefault(); setDeferInstall(e); }; window.addEventListener('beforeinstallprompt', h); return () => window.removeEventListener('beforeinstallprompt', h); }, []);
-    const vnow = now(state);
-    const active = state.tasks.find(t => t.id === activeId);
+        if (active && timerOn && timer === 0)
+            updateSession(active.id, x => ({ ...pauseTimer(x), remainingSec: 0 }));
+    }, [timer, timerOn, active?.id]);
+    // Show the time left in the browser tab.
+    useEffect(() => {
+        document.title = active && timerOn ? `${formatClock(timer)} · ${active.title}` : 'Next Step';
+    }, [active?.title, timerOn, timer]);
+    // Keep several open tabs in step: another tab saved, so load what it saved.
+    useEffect(() => {
+        const h = (e: StorageEvent) => {
+            if (e.key === STORE_V4 && e.newValue) {
+                try {
+                    useAppStore.setState({ state: migrate(JSON.parse(e.newValue)) });
+                }
+                catch { }
+            }
+        };
+        window.addEventListener('storage', h);
+        return () => window.removeEventListener('storage', h);
+    }, []);
     const sortedTasks = useMemo(() => [...state.tasks].sort((a, b) => {
+        if (a.pinned !== b.pinned)
+            return a.pinned ? -1 : 1;
         const ap = a.status === 'parked' ? 0 : 1, bp = b.status === 'parked' ? 0 : 1;
         if (ap !== bp)
             return ap - bp;
@@ -120,7 +158,12 @@ export function useController() {
     }, [pendingPick, state.tasks]);
     const log = useCallback((event_type: string, task_id = '', details = '', extra: Partial<EventRow> = {}) => setState(s => ({ ...s, events: [...s.events.slice(-4999), { participant_code: s.participant, session_id: s.sessionId, mode: s.mode, event_type, task_id, time_virtual: new Date(now(s)).toISOString(), time_real: new Date().toISOString(), details, ...extra }] })), []);
     const updateTask = (id: string, fn: (t: Task) => Task) => setState(s => ({ ...s, tasks: s.tasks.map(t => t.id === id ? fn(t) : t) }));
-    const notify = (m: string) => { setToast(m); window.setTimeout(() => setToast(''), 2400); };
+    const notify = (m: string, action: { label: string; run: () => void } | null = null) => {
+        setToast(m);
+        setToastAction(action);
+        clearTimeout(toastTimer.current);
+        toastTimer.current = window.setTimeout(() => { setToast(''); setToastAction(null); }, action ? 5000 : 2400);
+    };
     const ruleStep = (task: Task, size: Size) => task.ladder[size]?.text || task.ladder[0].text;
     const aiCall = async (action: string, payload: any) => {
         if (state.mode !== 'AI-assisted')
@@ -216,30 +259,31 @@ export function useController() {
         });
         if (planCtx.current.id === task.id)
             setChunksLoading(false);
-        if (out && planCtx.current.id === task.id)
-            setChunks(cur => cur.length === out.length ? cur.map((c, i) => c.ai === false ? c : ({ ...c, text: out[i], ai: true })) : cur);
+        if (out)
+            updateSession(task.id, x => x.steps.length === out.length && x.steps.every((c, i) => c.minutes === plan[i]?.minutes) ? { ...x, steps: x.steps.map((c, i) => c.ai === false || x.doneIdx.includes(i) ? c : ({ ...c, text: out[i], ai: true })) } : x);
     };
     const startTask = (task: Task, index: number, reason = '') => {
         const resumed = task.status === 'parked' && !!task.parked;
         const t = now(state);
-        updateTask(task.id, x => ({ ...x, status: 'in progress', currentSize: fitSize(index as Size, state), lastActiveAt: t, firstStartedAt: x.firstStartedAt || t, sessionStep: 0, history: [...x.history, { at: t, action: resumed ? 'resumed' : 'step_started', step: x.ladder[Math.max(0, index)]?.text }] }));
-        setActiveId(task.id);
-        setActiveIndex(0);
-        navigate(`/session/${task.id}`);
         const gapDays = resumed && task.parked ? age(task.parked.parkedAt, state) : 0;
         const planMinutes = gapDays >= 7 ? Math.min(state.minutes, 10) : state.minutes;
         const resumeNote = resumed && task.parked ? task.parked.note : '';
         const resumeWhere = resumed ? (task.parked?.reopenAt || task.resources[0]?.label || '') : '';
         planCtx.current = { id: task.id, note: resumeNote, where: resumeWhere };
-        const plan = buildChunks(task, planMinutes, state.energy, resumeNote, resumeWhere);
-        setChunks(plan);
+        const saved = task.session && !isSessionDone(task.session) ? task.session : null;
+        const plan = saved ? saved.steps : buildChunks(task, planMinutes, state.energy, resumeNote, resumeWhere);
+        const sessionToUse = saved ? pauseTimer(saved) : newSession(plan, planMinutes, state.energy);
+        // Only one timer runs at a time: pause any other task's session.
+        setState(s => ({ ...s, tasks: s.tasks.map(x => x.id === task.id
+            ? { ...x, status: 'in progress', session: sessionToUse, currentSize: fitSize(index as Size, state), lastActiveAt: t, firstStartedAt: x.firstStartedAt || t, sessionStep: 0, history: [...x.history, { at: t, action: resumed ? 'resumed' : 'step_started', step: x.ladder[Math.max(0, index)]?.text }] }
+            : x.session?.endsAt ? { ...x, session: pauseTimer(x.session) } : x) }));
+        setActiveIndex(0);
+        navigate(`/session/${task.id}`);
         setChunksLoading(false);
-        setChunkIdx(0);
         setEditingChunk(-1);
-        setTimer(plan[0].minutes * 60);
-        setTimerOn(false);
         setShowWelcome(false);
-        upgradeChunks(task, plan);
+        if (!saved)
+            upgradeChunks(task, plan);
         setParkNote(task.parked?.note || '');
         setParkReason(task.parked?.reason || 'Interrupted');
         setParkRemind(task.parked?.remind ?? true);
@@ -502,82 +546,172 @@ export function useController() {
             return;
         const note = summary._note || parkNote || 'Paused here.';
         updateTask(active.id, t => ({ ...t, status: 'parked', lastActiveAt: now(state), parked: { note, reason: parkReason, remind: parkRemind, parkedAt: now(state), reopenAt: parkReopen.trim() || undefined, doneSoFar: summary.doneSoFar, stoppedAt: summary.stoppedAt, blockers: summary.blockers, nextAction: summary.nextAction }, resources: parkReopen.trim() && t.resources.length ? t.resources.map((r, i) => i === 0 ? { ...r, position: parkReopen.trim() } : r) : t.resources, history: [...t.history, { at: now(state), action: 'parked' }] }));
+        updateTask(active.id, t => ({ ...t, session: t.session && !isSessionDone(t.session) ? { ...pauseTimer(t.session), pausedAt: Date.now() } : null }));
         log('parked', active.id, parkReason);
         setScreen('home');
-        setActiveId('');
         setShowPark(false);
-        setTimerOn(false);
         setParkNote('');
         setParkReopen('');
         setParkSummary(null);
         notify('Saved. You’ll see this first when you come back.');
     };
     const goChunk = (i: number) => {
-        setChunkIdx(i);
-        setTimer((chunks[i]?.minutes || 2) * 60);
-        setTimerOn(false);
+        if (!active)
+            return;
+        updateSession(active.id, x => goToStep(x, i));
         setEditingChunk(-1);
     };
     const completeChunk = () => {
         const c = chunks[chunkIdx];
-        if (!active || !c)
+        if (!active || !c || !session)
             return;
-        updateTask(active.id, t => ({ ...t, completed: [...t.completed, c.text], status: 'in progress', lastActiveAt: now(state), history: [...t.history, { at: now(state), action: 'step_confirmed', step: c.text }], saved: t.saved || active.resources.length > 0 }));
-        log('step_confirmed', active.id, c.text);
-        setTimerOn(false);
-        if (chunkIdx >= chunks.length - 1) {
+        if (sessionDone) {
             setParkNote(progressNote.trim() || active.parked?.note || '');
             setParkReason('Done for today');
             setShowPark(true);
-            notify('That’s enough for now.');
+            return;
         }
-        else if (chunkIdx === 0 && !active.feedbackAsked)
-            setShowFeedback(true);
-        else
-            goChunk(chunkIdx + 1);
+        const before = active;
+        const wasLast = isSessionDone(completeStep(session));
+        updateTask(active.id, t => ({ ...t, session: t.session ? completeStep(t.session) : t.session, completed: [...t.completed, c.text], status: 'in progress', lastActiveAt: now(state), history: [...t.history, { at: now(state), action: 'step_confirmed', step: c.text }], saved: t.saved || active.resources.length > 0 }));
+        log('step_confirmed', active.id, c.text);
+        setEditingChunk(-1);
+        const undo = () => {
+            setState(s => ({ ...s, tasks: s.tasks.map(t => t.id === before.id ? before : t) }));
+            setShowFeedback(false);
+            setShowPark(false);
+            log('step_undone', before.id, c.text);
+            notify('Step marked as not done.');
+        };
+        if (wasLast) {
+            setParkNote(progressNote.trim() || active.parked?.note || '');
+            setParkReason('Done for today');
+            setShowPark(true);
+            notify('All steps done. That’s enough for now.', { label: 'Undo', run: undo });
+        }
+        else {
+            notify('Step done.', { label: 'Undo', run: undo });
+            if (chunkIdx === 0 && !active.feedbackAsked)
+                setShowFeedback(true);
+        }
     };
-    const advanceSession = () => {
-        if (chunkIdx < chunks.length - 1)
-            goChunk(chunkIdx + 1);
+    // Steps now advance as soon as they are done, so answering feedback has nothing left to do.
+    const advanceSession = () => { };
+    const leaveSession = () => {
+        if (active?.session)
+            updateSession(active.id, x => ({ ...pauseTimer(x), pausedAt: Date.now() }));
+        navigate('/');
     };
     const markFinished = () => {
         if (!active)
             return;
-        updateTask(active.id, t => ({ ...t, status: 'done for now', parked: null, lastActiveAt: now(state), history: [...t.history, { at: now(state), action: 'task_finished' }] }));
+        updateTask(active.id, t => ({ ...t, status: 'done for now', parked: null, session: null, lastActiveAt: now(state), history: [...t.history, { at: now(state), action: 'task_finished' }] }));
         log('task_finished', active.id, active.title);
         setScreen('home');
-        setActiveId('');
-        setTimerOn(false);
         notify('Marked as finished.');
     };
     const resizePlan = (delta: -1 | 1) => {
-        if (!active || !chunks.length)
+        if (!active || !session)
             return;
         const total = chunks.reduce((a, c) => a + c.minutes, 0);
         const options = [10, 25, 45];
         const target = delta < 0 ? [...options].reverse().find(o => o < total) : options.find(o => o > total);
         if (!target) {
-            notify(delta < 0 ? 'This is already the smallest plan.' : 'This is already the longest plan.');
+            notify(delta < 0 ? 'This is already the shortest session.' : 'This is already the longest session.');
             return;
         }
         const plan = buildChunks(active, target, state.energy, planCtx.current.note, planCtx.current.where);
-        const idx = Math.min(chunkIdx, plan.length - 1);
         setState(s => ({ ...s, minutes: target as 10 | 25 | 45 }));
-        setChunks(plan);
-        setChunkIdx(idx);
-        setTimer(plan[idx].minutes * 60);
-        setTimerOn(false);
+        updateSession(active.id, x => replacePlan(x, plan, target));
         setEditingChunk(-1);
         log('step_adjusted', active.id, delta < 0 ? 'Too big' : 'Too small');
-        notify(`Plan is now ${target} minutes.`);
+        notify(`Session is now ${target} minutes.`);
         upgradeChunks(active, plan);
     };
-    const saveChunkEdit = () => {
+    const makeSmaller = () => {
+        if (!active || !session)
+            return;
+        const next = splitStep(session);
+        if (!next) {
+            notify('This step is already as small as it gets: 2 minutes.');
+            return;
+        }
+        updateSession(active.id, () => next);
+        log('step_adjusted', active.id, 'Too big');
+        notify('Added a 2-minute set-up step first.');
+    };
+    // Step edits save as you type.
+    const editStep = (i: number, text: string) => {
+        if (active)
+            updateSession(active.id, x => editStepText(x, i, text));
+    };
+    const openStepEditor = (i: number) => {
+        setChunkDraft(chunks[i]?.text || '');
+        setEditingChunk(i);
+    };
+    const closeStepEditor = () => {
         if (!active || editingChunk < 0)
             return;
-        setChunks(cs => cs.map((c, i) => i === editingChunk ? { ...c, text: chunkDraft.trim() || c.text, ai: false } : c));
+        const text = chunks[editingChunk]?.text.trim() || '';
+        if (!text)
+            editStep(editingChunk, chunkDraft);
+        else if (text !== chunkDraft)
+            log('step_edited', active.id, 'Step edited');
         setEditingChunk(-1);
-        log('step_edited', active.id, 'Chunk edited');
+    };
+    const saveChunkEdit = closeStepEditor;
+    const [showPaste, setShowPaste] = useState(false);
+    const [pasteText, setPasteText] = useState('');
+    const togglePin = (id: string) => {
+        const t = state.tasks.find(x => x.id === id);
+        if (!t)
+            return;
+        if (!t.pinned && state.tasks.filter(x => x.pinned).length >= MAX_PINNED) {
+            notify(`You can pin up to ${MAX_PINNED} tasks. Unpin one first.`);
+            return;
+        }
+        updateTask(id, x => ({ ...x, pinned: !x.pinned }));
+        log(t.pinned ? 'task_unpinned' : 'task_pinned', id);
+    };
+    const deleteTask = (id: string) => {
+        const at = state.tasks.findIndex(x => x.id === id);
+        const t = state.tasks[at];
+        if (!t)
+            return;
+        setState(s => {
+            const { [id]: _gone, ...rest } = s.tombstones;
+            return { ...s, tasks: s.tasks.filter(x => x.id !== id), tombstones: { ...rest, [id]: Date.now() } };
+        });
+        log('task_deleted', id, t.title);
+        notify('Task deleted.', { label: 'Undo', run: () => {
+                setState(s => {
+                    const { [id]: _gone, ...rest } = s.tombstones;
+                    const tasks = [...s.tasks];
+                    tasks.splice(Math.min(at, tasks.length), 0, t);
+                    return { ...s, tasks, tombstones: rest };
+                });
+                log('task_restored', id, t.title);
+                notify('Task restored.');
+            } });
+    };
+    const openEdit = (t: Task) => {
+        setNewTask({ title: t.title, project: t.project, why: t.why, dueDate: t.dueDate, barrier: t.barrier, resourceLabel: '', resourceValue: '', resourceType: 'note' });
+        setLadderDraft(t.ladder);
+        setLadderTouched(true);
+        setEditTaskId(t.id);
+        setShowAdd(true);
+    };
+    const pasteTasks = () => {
+        const titles = parseTaskList(pasteText);
+        if (!titles.length)
+            return;
+        const t0 = now(state);
+        const tasks = titles.map((title, i) => makeTask(safeId(), title, defaultLadder(title, ''), t0 + i));
+        setState(s => ({ ...s, tasks: [...tasks, ...s.tasks], events: [...s.events, ...taskCreatedEvents(s, tasks)] }));
+        setPasteText('');
+        setShowPaste(false);
+        notify(`Added ${tasks.length} task${tasks.length === 1 ? '' : 's'}.`);
+        fillLaddersInBackground(tasks);
     };
     const saveProgressNote = () => {
         if (!active || !progressNote.trim())
@@ -658,7 +792,6 @@ export function useController() {
             setFirstRun(false);
             setShowTest(false);
             setScreen('home');
-            setActiveId('');
             clearStoredState();
         }
     };
@@ -736,7 +869,6 @@ export function useController() {
         setState(fresh);
         setFirstTasks(['', '', '']);
         setScreen('home');
-        setActiveId('');
         setShowTest(false);
         setFirstRun(true);
     };
@@ -745,9 +877,9 @@ export function useController() {
     const shorterPlan = [45, 25, 10].find(o => o < planTotal);
     const longerPlan = [10, 25, 45].find(o => o > planTotal);
     useEffect(() => {
-        if (screen === 'step' && (!active || !chunks.length || !location.pathname.endsWith(`/${active.id}`)))
+        if (screen === 'step' && (!active || !active.session))
             navigate('/', { replace: true });
-    }, [screen, active?.id, chunks.length, location.pathname]);
-    return { state, setState, firstRun, setFirstRun, screen, setScreen, activeId, setActiveId, activeIndex, setActiveIndex, showPark, setShowPark, showAdd, setShowAdd, showResourceAdd, setShowResourceAdd, resourceName, setResourceName, resourceValue, setResourceValue, resourceKind, setResourceKind, showTasks, setShowTasks, showTest, setShowTest, showPlan, setShowPlan, showWelcome, setShowWelcome, welcomeTask, setWelcomeTask, welcomeSize, setWelcomeSize, parkNote, setParkNote, parkReason, setParkReason, parkRemind, setParkRemind, parkReopen, setParkReopen, parkSummary, setParkSummary, timer, setTimer, timerOn, setTimerOn, toast, setToast, deferInstall, setDeferInstall, newTask, setNewTask, ladderDraft, setLadderDraft, ladderTouched, setLadderTouched, busy, setBusy, aiNote, setAiNote, previewResource, setPreviewResource, buddyDraft, setBuddyDraft, carryId, setCarryId, insightText, setInsightText, patternBusy, setPatternBusy, feedbackNote, setFeedbackNote, showFeedback, setShowFeedback, editingBuddyOpen, setEditingBuddyOpen, editTaskId, setEditTaskId, firstTasks, setFirstTasks, chunks, setChunks, chunkIdx, setChunkIdx, editingChunk, setEditingChunk, chunkDraft, setChunkDraft, progressNote, setProgressNote, welcomeNew, setWelcomeNew, pendingPick, setPendingPick, aiStatus, setAiStatus, chunksLoading, setChunksLoading, generating, setGenerating, pickIndex, setPickIndex, planCtx, hold, aiTimes, aiCache, vnow, active, sortedTasks, availableTasks, suggested, suggestedSize, suggestedIndex, log, updateTask, notify, ruleStep, aiCall, recordAi, callWithFallback, validateLadder, generateLadder, fillLaddersInBackground, upgradeChunks, startTask, changeSize, anotherWay, openSuggested, decideForMe, addTask, extractFile, addResourceToTask, resourceSteps, savePark, confirmPark, goChunk, completeChunk, advanceSession, markFinished, resizePlan, saveChunkEdit, saveProgressNote, answerFeedback, reopen, oldParked, untouched, earlyNudge, followUp, nudge, earlyAction, clearAllData, loadSamples, exportEvents, copyEvents, derived, patterns, generatePatterns, openResource, holdStart, holdEnd, install, openAdd, taskCreatedEvents, startWithTasks, startWithSamples, startOver, planTotal, curChunk, shorterPlan, longerPlan, navigate, location };
+    }, [screen, active?.id, !!active?.session]);
+    return { showPaste, setShowPaste, pasteText, setPasteText, togglePin, deleteTask, openEdit, pasteTasks, session, sessionDone, toastAction, setToastAction, leaveSession, makeSmaller, editStep, openStepEditor, closeStepEditor, updateSession, chunks, chunkIdx, timer, timerOn, setTimer, setTimerOn, state, setState, firstRun, setFirstRun, screen, setScreen, activeId, setActiveId, activeIndex, setActiveIndex, showPark, setShowPark, showAdd, setShowAdd, showResourceAdd, setShowResourceAdd, resourceName, setResourceName, resourceValue, setResourceValue, resourceKind, setResourceKind, showTasks, setShowTasks, showTest, setShowTest, showPlan, setShowPlan, showWelcome, setShowWelcome, welcomeTask, setWelcomeTask, welcomeSize, setWelcomeSize, parkNote, setParkNote, parkReason, setParkReason, parkRemind, setParkRemind, parkReopen, setParkReopen, parkSummary, setParkSummary, toast, setToast, deferInstall, setDeferInstall, newTask, setNewTask, ladderDraft, setLadderDraft, ladderTouched, setLadderTouched, busy, setBusy, aiNote, setAiNote, previewResource, setPreviewResource, buddyDraft, setBuddyDraft, carryId, setCarryId, insightText, setInsightText, patternBusy, setPatternBusy, feedbackNote, setFeedbackNote, showFeedback, setShowFeedback, editingBuddyOpen, setEditingBuddyOpen, editTaskId, setEditTaskId, firstTasks, setFirstTasks, editingChunk, setEditingChunk, chunkDraft, setChunkDraft, progressNote, setProgressNote, welcomeNew, setWelcomeNew, pendingPick, setPendingPick, aiStatus, setAiStatus, chunksLoading, setChunksLoading, generating, setGenerating, pickIndex, setPickIndex, planCtx, hold, aiTimes, aiCache, vnow, active, sortedTasks, availableTasks, suggested, suggestedSize, suggestedIndex, log, updateTask, notify, ruleStep, aiCall, recordAi, callWithFallback, validateLadder, generateLadder, fillLaddersInBackground, upgradeChunks, startTask, changeSize, anotherWay, openSuggested, decideForMe, addTask, extractFile, addResourceToTask, resourceSteps, savePark, confirmPark, goChunk, completeChunk, advanceSession, markFinished, resizePlan, saveChunkEdit, saveProgressNote, answerFeedback, reopen, oldParked, untouched, earlyNudge, followUp, nudge, earlyAction, clearAllData, loadSamples, exportEvents, copyEvents, derived, patterns, generatePatterns, openResource, holdStart, holdEnd, install, openAdd, taskCreatedEvents, startWithTasks, startWithSamples, startOver, planTotal, curChunk, shorterPlan, longerPlan, navigate, location };
 }
 export type Controller = ReturnType<typeof useController>;

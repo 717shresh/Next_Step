@@ -1,10 +1,11 @@
-import { CalendarDays, Home, User, Users } from 'lucide-react';
+import { CalendarDays, Home, ListTodo, User, Users } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
 import { headerLogoUrl } from '../lib/constants';
 import { useCtl } from './context';
 
 const items = [
     { to: '/', label: 'Today', icon: Home },
+    { to: '/tasks', label: 'Tasks', icon: ListTodo },
     { to: '/buddy', label: 'Buddy', icon: Users },
     { to: '/review', label: 'Review', icon: CalendarDays },
 ];
