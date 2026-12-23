@@ -64,3 +64,5 @@ create policy "own profile" on public.profiles
 -- Guests (the anon role) get nothing.
 revoke all on public.tasks, public.profiles from anon;
 grant select, insert, update, delete on public.tasks, public.profiles to authenticated;
+-- Server functions (keep-alive) use the secret key, which acts as service_role.
+grant select, insert, update, delete on public.tasks, public.profiles to service_role;

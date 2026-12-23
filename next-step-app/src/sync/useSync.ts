@@ -286,7 +286,8 @@ export function useSync({ firstRun, setFirstRun, notify }: { firstRun: boolean; 
         if (error)
             say(`Google sign-in didn’t start: ${error.message}`);
     };
-    const friendly = (m: string) => /invalid login credentials/i.test(m) ? 'That email and password don’t match. Try again, or reset your password.'
+    const friendly = (m: string) => /not authorized/i.test(m) ? 'We can’t send emails to this address yet. Please contact whoever runs this app.'
+        : /invalid login credentials/i.test(m) ? 'That email and password don’t match. Try again, or reset your password.'
         : /email not confirmed/i.test(m) ? 'Please confirm your email first: open the link we sent you, then sign in.'
             : /already registered|already been registered/i.test(m) ? 'There’s already an account with this email. Sign in instead.'
                 : /rate|seconds|too many/i.test(m) ? 'Too many tries. Please wait a minute and try again.'
@@ -332,21 +333,6 @@ export function useSync({ firstRun, setFirstRun, notify }: { firstRun: boolean; 
         say('Password changed. You’re signed in.');
         return null;
     };
-    const sendCode = async (email: string): Promise<string | null> => {
-        if (!supabase)
-            return 'Accounts are not set up.';
-        const { error } = await supabase.auth.signInWithOtp({ email, options: { shouldCreateUser: true, emailRedirectTo: authRedirect() } });
-        return error ? (/rate|seconds/i.test(error.message) ? 'Please wait a minute before asking for another code.' : error.message) : null;
-    };
-    const verifyCode = async (email: string, token: string): Promise<string | null> => {
-        if (!supabase)
-            return 'Accounts are not set up.';
-        const { error } = await supabase.auth.verifyOtp({ email, token, type: 'email' });
-        if (error)
-            return /expired|invalid/i.test(error.message) ? 'That code didn’t work. Check it, or ask for a new one.' : error.message;
-        setShowSignIn(false);
-        return null;
-    };
     /** Signing out removes this account's tasks from this device; they stay in the account. */
     const signOut = async () => {
         if (!supabase)
@@ -381,5 +367,5 @@ export function useSync({ firstRun, setFirstRun, notify }: { firstRun: boolean; 
         window.location.assign(import.meta.env.BASE_URL);
     };
 
-    return { authEnabled, user, syncStatus: status, lastSync, showSignIn, setShowSignIn, passwordRecovery, setPasswordRecovery, signInGoogle, signInPassword, signUpPassword, resetPassword, updatePassword, sendCode, verifyCode, signOut, deleteAccount, syncNow: () => { flush(); pull(true); } };
+    return { authEnabled, user, syncStatus: status, lastSync, showSignIn, setShowSignIn, passwordRecovery, setPasswordRecovery, signInGoogle, signInPassword, signUpPassword, resetPassword, updatePassword, signOut, deleteAccount, syncNow: () => { flush(); pull(true); } };
 }
