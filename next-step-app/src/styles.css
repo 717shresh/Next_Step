@@ -1900,23 +1900,6 @@ th,td {
 .signin .primary.full,.signin .secondary.full {
   margin-top:12px
 }
-.google-btn {
-  gap:10px
-}
-.or {
-  display:flex;
-  align-items:center;
-  gap:10px;
-  margin:16px 0 0;
-  color:var(--muted-2);
-  font-size:13px
-}
-.or::before,.or::after {
-  content:"";
-  flex:1;
-  height:1px;
-  background:var(--line)
-}
 .code-input {
   font-size:24px;
   letter-spacing:.3em;

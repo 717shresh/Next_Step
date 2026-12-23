@@ -279,13 +279,6 @@ export function useSync({ firstRun, setFirstRun, notify }: { firstRun: boolean; 
     }, [flush, pull]);
 
     // ---- Actions ----
-    const signInGoogle = async () => {
-        if (!supabase)
-            return;
-        const { error } = await supabase.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: authRedirect() } });
-        if (error)
-            say(`Google sign-in didn’t start: ${error.message}`);
-    };
     const friendly = (m: string) => /not authorized/i.test(m) ? 'We can’t send emails to this address yet. Please contact whoever runs this app.'
         : /invalid login credentials/i.test(m) ? 'That email and password don’t match. Try again, or reset your password.'
         : /email not confirmed/i.test(m) ? 'Please confirm your email first: open the link we sent you, then sign in.'
@@ -367,5 +360,5 @@ export function useSync({ firstRun, setFirstRun, notify }: { firstRun: boolean; 
         window.location.assign(import.meta.env.BASE_URL);
     };
 
-    return { authEnabled, user, syncStatus: status, lastSync, showSignIn, setShowSignIn, passwordRecovery, setPasswordRecovery, signInGoogle, signInPassword, signUpPassword, resetPassword, updatePassword, signOut, deleteAccount, syncNow: () => { flush(); pull(true); } };
+    return { authEnabled, user, syncStatus: status, lastSync, showSignIn, setShowSignIn, passwordRecovery, setPasswordRecovery, signInPassword, signUpPassword, resetPassword, updatePassword, signOut, deleteAccount, syncNow: () => { flush(); pull(true); } };
 }

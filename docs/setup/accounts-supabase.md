@@ -1,6 +1,6 @@
 # Switching on accounts and sync (Supabase, free)
 
-Sign-in options: Google, and email + password (with "Forgot password?").
+Sign-in is email + password only (with "Forgot password?").
 
 Without these steps the app works fully as guest-only and hides every sign-in button.
 Takes about 20 minutes. You do every step yourself; never paste keys into a chat.
@@ -20,19 +20,12 @@ Takes about 20 minutes. You do every step yourself; never paste keys into a chat
 3. "Forgot password?" has the same limit: other users only receive the email after you connect a mail sender under **Authentication → Emails → SMTP Settings**. Then turn Confirm email back on.
 4. Email templates are locked until SMTP is connected. The app doesn't need them changed.
 
-## 4. Google sign-in (optional but recommended)
-1. console.cloud.google.com → create a project → **APIs & Services → OAuth consent screen** → External → app name "Next Step", your support email → save.
-2. **Credentials → Create credentials → OAuth client ID → Web application**.
-   - Authorized JavaScript origins: `https://YOUR-SITE.vercel.app`
-   - Authorized redirect URIs: `https://YOUR-PROJECT-REF.supabase.co/auth/v1/callback` (copy the exact one shown on Supabase's Google provider page)
-3. Copy the Client ID and Client secret into Supabase → **Authentication → Sign In / Providers → Google** → enable → save.
-
-## 5. Allowed addresses
+## 4. Allowed addresses
 **Authentication → URL Configuration**:
 - Site URL: `https://YOUR-SITE.vercel.app`
 - Redirect URLs: add `https://YOUR-SITE.vercel.app/auth/callback` and `http://localhost:5173/auth/callback`
 
-## 6. Keys into Vercel
+## 5. Keys into Vercel
 Supabase → **Project Settings → API Keys** (or **Data API** for the URL).
 Vercel → your project → **Settings → Environment Variables**, add:
 
@@ -47,7 +40,7 @@ Then **Deployments → … → Redeploy** (the `VITE_` values are baked in at bu
 
 For local testing, put the two `VITE_` values in `next-step-app/.env.local` (already ignored by git).
 
-## 7. Check it works
+## 6. Check it works
 1. Open the site, finish one step, tap **Sign in** on the "Save your progress across devices?" card, create an account with email and password. Profile → Account should say "Synced just now".
 2. Open the site in another browser or your phone, choose **I already have an account**, sign in: your tasks appear.
 3. Privacy check: sign in as a second email in a private window. It must show none of the first account's tasks.
